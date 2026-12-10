@@ -3,15 +3,21 @@
 #   docker compose up -d
 #   docker compose exec vuldeploy vuldeploy user add admin --admin
 #
-# or run ./install.sh, which does all of that.
+# or run ./install.sh, which does all of that. The image is built from the
+# GitHub repository (or from this checkout, see VULDEPLOY_SOURCE in .env);
+# nothing is pulled from a registry but the base images.
 #
 # WARNING: the container controls Docker on this host through its socket.
 # Web admins, and anyone who can exec into the container, have root on the
 # host. Plain users are confined to their own range and quotas.
 services:
   vuldeploy:
-    image: ${VULDEPLOY_IMAGE:-ghcr.io/dover247/vuldeploy}:${VULDEPLOY_VERSION:-latest}
-    build: .                 # used by 'docker compose build' from a checkout
+    image: vuldeploy:local
+    build:
+      context: ${VULDEPLOY_SOURCE:-https://github.com/dover247/vuldeploy.git#main}
+      args:
+        VERSION: ${VULDEPLOY_VERSION:-main}
+    pull_policy: build       # never look for the image in a registry
     restart: unless-stopped
     init: false              # the image runs tini itself
     user: "${PUID:-1000}:${PGID:-1000}"

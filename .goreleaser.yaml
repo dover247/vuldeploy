@@ -23,4 +23,5 @@ changelog:
 
 release:
   footer: |
-    Container image: `ghcr.io/{{ tolower .Env.GITHUB_REPOSITORY_OWNER }}/vuldeploy:{{ .Version }}`
+    Docker: set `VULDEPLOY_SOURCE=https://github.com/dover247/vuldeploy.git#{{ .Tag }}` and
+    `VULDEPLOY_VERSION={{ .Tag }}` in `.env`, then `docker compose build && docker compose up -d`.

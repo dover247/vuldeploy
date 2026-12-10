@@ -25,6 +25,10 @@ You need Linux with Docker Engine 24+ and the Compose plugin, about 2 GB of
 free disk for Vulhub, and more for the images of the labs you deploy.
 Rootless Docker is not supported.
 
+There is no prebuilt image to pull: Docker Compose builds it on your machine
+from this repository, at the branch or tag set by `VULDEPLOY_SOURCE` in `.env`.
+Only the public base images (`golang`, `docker`) come from Docker Hub.
+
 ### Quick install
 
 ```bash
@@ -37,11 +41,20 @@ The installer:
 2. Writes `compose.yaml` and `.env` into `./vuldeploy` (detecting your docker
    group and user IDs).
 3. Creates the Vulhub and data directories.
-4. Starts the container, which clones Vulhub on first start.
-5. Asks for the first admin's password.
+4. Builds the image from this repository (a few minutes; the build runs the
+   tests).
+5. Starts the container, which clones Vulhub on first start.
+6. Asks for the first admin's password.
 
 Then open <http://localhost:5600>. The installer's options (`--help`) set the
 directories, bind address and port.
+
+From a clone, the installer builds from your working copy instead:
+
+```bash
+git clone https://github.com/dover247/vuldeploy.git
+cd vuldeploy && ./install.sh
+```
 
 ### Manual install
 
@@ -56,12 +69,15 @@ Edit `.env`:
 - `DOCKER_GID`: the output of `getent group docker | cut -d: -f3`.
 - `PUID` and `PGID`: your `id -u` and `id -g`.
 - `VULHUB_DIR`: an absolute path.
+- `VULDEPLOY_SOURCE`: leave it ending in `#main`, or end it with a release tag
+  such as `#v1.1.0`.
 
 Then create the directories and start the container:
 
 ```bash
 sudo mkdir -p /opt/vuldeploy/vulhub && sudo chown "$(id -u):$(id -g)" /opt/vuldeploy/vulhub
 mkdir -p data
+docker compose build         # builds the image from VULDEPLOY_SOURCE
 docker compose up -d
 docker compose logs -f        # first start: cloning Vulhub, then "web platform on ..."
 docker compose exec vuldeploy vuldeploy user add admin --admin
@@ -80,8 +96,11 @@ or put it behind a reverse proxy with HTTPS, or use an SSH tunnel:
 ### Update
 
 ```bash
-docker compose pull && docker compose up -d
+docker compose build && docker compose up -d
 ```
+
+This rebuilds from the branch or tag in `VULDEPLOY_SOURCE`. To move to a
+release, set it to that tag (and `VULDEPLOY_VERSION` to match) first.
 
 Vulhub itself is updated from the web (Admin, System) or with
 `docker compose exec vuldeploy vuldeploy update`.
@@ -92,6 +111,7 @@ Vulhub itself is updated from the web (Admin, System) or with
 docker compose down
 docker ps -aq --filter label=vuldeploy.env | xargs -r docker rm -f -v      # every lab
 docker network ls --format "{{.Name}}" | grep -E "^(vuldeploy$|vdu?-)" | xargs -r docker network rm
+docker image rm vuldeploy:local
 rm -rf data /opt/vuldeploy/vulhub
 ```
 
