@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>vuldeploy</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body class="mode-{{MODE}}">
+<div class="backdrop" aria-hidden="true"></div>
+
+<section id="login">
+  <div class="login-card">
+    <div class="login-brand">
+      <img src="/static/icon.svg" alt="">
+      <div>
+        <div class="login-name">vuldeploy</div>
+        <div class="login-tag">Real CVEs. Isolated labs. One click.</div>
+      </div>
+    </div>
+    <form id="login-form" method="post" action="/login">
+      <label class="field"><span>Username</span>
+        <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
+      <label class="field"><span>Password</span>
+        <input id="password" name="password" type="password" autocomplete="current-password" required></label>
+      <p id="login-failed" class="alert bad" hidden>Wrong username or password.</p>
+      <p id="login-locked" class="alert bad" hidden>Too many failed attempts. Try again in a few minutes.</p>
+      <button type="submit" class="btn primary block">Log in</button>
+    </form>
+    <div id="setup">
+      <p>There are no accounts yet. On the server, create the first admin:</p>
+      <pre class="code">docker compose exec vuldeploy vuldeploy user add admin --admin</pre>
+      <p class="muted">Then reload this page.</p>
+    </div>
+    <div class="login-foot">vuldeploy {{VERSION}}</div>
+  </div>
+</section>
+
+<div id="app">
+  <aside id="sidebar">
+    <a class="brand" href="#dashboard"><img src="/static/icon.svg" alt=""><span>vuldeploy</span></a>
+    <nav id="nav" aria-label="Main">
+      <div class="nav-title">Range</div>
+      <a href="#dashboard" data-view="dashboard" data-icon="dashboard">Dashboard</a>
+      <a href="#catalog" data-view="catalog" data-icon="catalog">Catalog</a>
+      <a href="#practice" data-view="practice" data-icon="practice">Practice</a>
+      <a href="#progress" data-view="progress" data-icon="progress">Progress</a>
+      <a href="#jobs" data-view="jobs" data-icon="jobs">Jobs <span id="jobs-badge" class="badge" hidden></span></a>
+      <div class="nav-admin" hidden>
+        <div class="nav-title">Admin</div>
+        <a href="#users" data-view="users" data-icon="users">Users</a>
+        <a href="#ranges" data-view="ranges" data-icon="ranges">All labs</a>
+        <a href="#audit" data-view="audit" data-icon="audit">Audit log</a>
+        <a href="#system" data-view="system" data-icon="system">System</a>
+      </div>
+    </nav>
+    <div class="sidebar-foot">
+      <a href="#account" class="me" data-view="account" id="whoami"></a>
+      <div class="foot-row">
+        <button type="button" class="btn ghost icon-only" id="theme-btn" aria-label="Switch theme" title="Switch theme"></button>
+        <form method="post" action="/logout"><button type="submit" class="btn ghost" id="logout-btn">Log out</button></form>
+      </div>
+      <div class="version">v{{VERSION}}</div>
+    </div>
+  </aside>
+  <div id="scrim" hidden></div>
+
+  <div id="main">
+    <header id="topbar">
+      <button type="button" class="btn ghost icon-only" id="menu-btn" aria-label="Menu"></button>
+      <div class="crumbs"><h1 id="page-title"></h1><div id="page-sub" class="muted"></div></div>
+      <span class="spacer"></span>
+      <button type="button" class="search-trigger" id="palette-btn"><span id="palette-icon"></span><span class="label">Search labs and pages</span><kbd>Ctrl K</kbd></button>
+      <a href="#jobs" id="jobs-live" class="jobs-live" hidden><span class="spinner"></span><span id="jobs-live-text"></span></a>
+    </header>
+    <main id="view" tabindex="-1"></main>
+  </div>
+</div>
+
+<dialog id="modal" class="modal">
+  <div class="modal-head">
+    <h2 id="modal-title"></h2>
+    <span class="spacer"></span>
+    <span id="modal-tools"></span>
+    <button type="button" class="btn ghost icon-only" id="modal-close" aria-label="Close"></button>
+  </div>
+  <div id="modal-body"></div>
+</dialog>
+
+<dialog id="drawer" class="drawer">
+  <div id="drawer-body"></div>
+</dialog>
+
+<dialog id="ask" class="modal ask"></dialog>
+
+<dialog id="palette" class="palette">
+  <div class="palette-input"><span id="palette-search-icon"></span><input id="palette-q" placeholder="Jump to a page, environment, CVE or lab…" autocomplete="off" spellcheck="false"></div>
+  <ul id="palette-list" role="listbox"></ul>
+  <div class="palette-foot"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>Enter</kbd> open <kbd>Esc</kbd> close</div>
+</dialog>
+
+<div id="toasts" popover="manual" aria-live="polite"></div>
+</body>
+</html>

@@ -1,0 +1,26 @@
+version: 2
+project_name: vuldeploy
+
+builds:
+  - main: ./cmd/vuldeploy
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Tag }}"]
+
+archives:
+  - formats: [tar.gz]
+    files: [README.md, LICENSE, compose.yaml, .env.example, install.sh]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^ci:"]
+
+release:
+  footer: |
+    Container image: `ghcr.io/{{ tolower .Env.GITHUB_REPOSITORY_OWNER }}/vuldeploy:{{ .Version }}`

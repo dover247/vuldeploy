@@ -1,0 +1,32 @@
+# vuldeploy: copy .env.example to .env, set DOCKER_GID, then
+#
+#   docker compose up -d
+#   docker compose exec vuldeploy vuldeploy user add admin --admin
+#
+# or run ./install.sh, which does all of that.
+#
+# WARNING: the container controls Docker on this host through its socket.
+# Web admins, and anyone who can exec into the container, have root on the
+# host. Plain users are confined to their own range and quotas.
+services:
+  vuldeploy:
+    image: ${VULDEPLOY_IMAGE:-ghcr.io/dover247/vuldeploy}:${VULDEPLOY_VERSION:-latest}
+    build: .                 # used by 'docker compose build' from a checkout
+    restart: unless-stopped
+    init: false              # the image runs tini itself
+    user: "${PUID:-1000}:${PGID:-1000}"
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID in .env: getent group docker | cut -d: -f3}"
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${PORT:-5600}:5600"
+    environment:
+      VULDEPLOY_VULHUB_DIR: ${VULHUB_DIR:?set VULHUB_DIR in .env to an absolute path}
+      VULDEPLOY_PUBLIC_URL: ${PUBLIC_URL:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Same path inside and outside: labs are started by the host's Docker
+      # daemon, which resolves their bind mounts on the host.
+      - ${VULHUB_DIR}:${VULHUB_DIR}
+      - ${DATA_DIR:-./data}:/data
+    stop_grace_period: 30s   # lets running jobs wind down

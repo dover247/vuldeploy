@@ -1,0 +1,205 @@
+package compose
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func sample() Config {
+	var c Config
+	_ = json.Unmarshal([]byte(`{
+	  "name": "vd-next-js-cve-2025-1",
+	  "networks": {"default": {"name": "vd-next-js-cve-2025-1_default"}},
+	  "services": {
+	    "web": {"image": "vulhub/nextjs:1", "container_name": "fixed", "networks": {"default": null},
+	            "ports": [{"target": 3000, "published": "3000", "protocol": "tcp"},
+	                      {"target": 5005, "published": "5005", "protocol": "tcp"}],
+	            "labels": {"keep": "me"}},
+	    "db": {"image": "mysql:8", "networks": {"default": null}}
+	  }}`), &c)
+	return c
+}
+
+func build(t *testing.T, cfg Config, o Options) Config {
+	t.Helper()
+	if o.Network == "" {
+		o.Network = "range"
+	}
+	if o.Alias == "" {
+		o.Alias = "next-js-cve-2025-1"
+	}
+	o.Project = "vd-" + o.Alias
+	out, err := BuildRangeConfig(cfg, "next.js/CVE-2025-1", o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func svc(c Config, name string) map[string]any {
+	return c["services"].(map[string]any)[name].(map[string]any)
+}
+func nets(c Config, name string) map[string]any {
+	n, _ := svc(c, name)["networks"].(map[string]any)
+	return n
+}
+func lbl(c Config, name, key string) string {
+	return svc(c, name)["labels"].(map[string]any)[key].(string)
+}
+
+func TestPublishedPorts(t *testing.T) {
+	got := PublishedPorts(sample())
+	if !reflect.DeepEqual(got, map[string][]string{"web": {"3000/tcp", "5005/tcp"}}) {
+		t.Fatalf("got %v", got)
+	}
+	short := Config{"services": map[string]any{"a": map[string]any{"ports": []any{"8080:80", "9000:9000/udp"}}}}
+	if got := PublishedPorts(short)["a"]; !reflect.DeepEqual(got, []string{"80/tcp", "9000/udp"}) {
+		t.Fatalf("short syntax: %v", got)
+	}
+}
+
+func TestPrimaryService(t *testing.T) {
+	cfg := Config{"services": map[string]any{"db": map[string]any{"ports": []any{"3306:3306"}}, "web": map[string]any{"ports": []any{"80:80"}}}}
+	if p, _ := PrimaryService(cfg); p != "web" {
+		t.Errorf("prefers web: %s", p)
+	}
+	cfg = Config{"services": map[string]any{"db": map[string]any{}, "zz": map[string]any{"ports": []any{"1:1"}}}}
+	if p, _ := PrimaryService(cfg); p != "zz" {
+		t.Errorf("first exposed: %s", p)
+	}
+	if _, err := PrimaryService(Config{"services": map[string]any{}}); err == nil {
+		t.Error("no services: want an error")
+	}
+}
+
+func TestBuildRemovesPortsAndKeepsInput(t *testing.T) {
+	cfg := sample()
+	out := build(t, cfg, Options{})
+	web := svc(out, "web")
+	if _, ok := web["ports"]; ok {
+		t.Error("ports kept")
+	}
+	if _, ok := web["container_name"]; ok {
+		t.Error("container_name kept")
+	}
+	if _, ok := svc(cfg, "web")["ports"]; !ok {
+		t.Error("input modified")
+	}
+}
+
+func TestBuildNetworks(t *testing.T) {
+	out := build(t, sample(), Options{})
+	n := out["networks"].(map[string]any)
+	if n["default"].(map[string]any)["internal"] != true {
+		t.Error("default network not internal")
+	}
+	if !reflect.DeepEqual(n[RangeNetworkKey], map[string]any{"name": "range", "external": true}) {
+		t.Errorf("range network = %v", n[RangeNetworkKey])
+	}
+	if _, ok := build(t, sample(), Options{Egress: true})["networks"].(map[string]any)["default"].(map[string]any)["internal"]; ok {
+		t.Error("egress: network still internal")
+	}
+	web := nets(out, "web")
+	if got := web[RangeNetworkKey].(map[string]any)["aliases"]; !reflect.DeepEqual(got, []string{"next-js-cve-2025-1", "web.next-js-cve-2025-1"}) {
+		t.Errorf("aliases = %v", got)
+	}
+	if _, ok := nets(out, "db")[RangeNetworkKey]; ok {
+		t.Error("db joined the range")
+	}
+}
+
+func TestBuildLabels(t *testing.T) {
+	out := build(t, sample(), Options{Owner: "alice"})
+	for k, want := range map[string]string{"keep": "me", LabelEnv: "next.js/CVE-2025-1", LabelNetwork: "range",
+		LabelPorts: "3000/tcp,5005/tcp", LabelPrimary: "true", LabelOwner: "alice", LabelHidden: "false",
+		LabelAliases: "next-js-cve-2025-1,web.next-js-cve-2025-1"} {
+		if got := lbl(out, "web", k); got != want {
+			t.Errorf("label %s = %q, want %q", k, got, want)
+		}
+	}
+	if lbl(out, "db", LabelPrimary) != "false" {
+		t.Error("db primary")
+	}
+}
+
+func TestBuildMemory(t *testing.T) {
+	cfg := sample()
+	svc(cfg, "db")["mem_limit"] = "4g"
+	svc(cfg, "db")["memswap_limit"] = "8g"
+	out := build(t, cfg, Options{Memory: "1g"})
+	if svc(out, "db")["mem_limit"] != "4g" || svc(out, "web")["mem_limit"] != "1g" {
+		t.Error("memory should only fill in missing limits")
+	}
+	out = build(t, cfg, Options{Memory: "1g", ForceMemory: true})
+	if svc(out, "db")["mem_limit"] != "1g" {
+		t.Error("ForceMemory did not override")
+	}
+	if _, ok := svc(out, "db")["memswap_limit"]; ok {
+		t.Error("memswap_limit kept with ForceMemory")
+	}
+}
+
+func TestBuildCustomNetworksAndNoPorts(t *testing.T) {
+	cfg := Config{"networks": map[string]any{"jumpnet": map[string]any{}},
+		"services": map[string]any{"core": map[string]any{"networks": []any{"jumpnet"}, "ports": []any{"8080:80"}}}}
+	out := build(t, cfg, Options{})
+	if out["networks"].(map[string]any)["jumpnet"].(map[string]any)["internal"] != true {
+		t.Error("jumpnet not internal")
+	}
+	if _, ok := nets(out, "core")["jumpnet"]; !ok {
+		t.Error("core left jumpnet")
+	}
+	out = build(t, Config{"services": map[string]any{"app": map[string]any{"image": "x"}}}, Options{})
+	if _, ok := nets(out, "app")[RangeNetworkKey]; !ok {
+		t.Error("a service without ports must still join the range")
+	}
+}
+
+func TestHostNetworkRejected(t *testing.T) {
+	cfg := Config{"services": map[string]any{"web": map[string]any{"network_mode": "host"}}}
+	_, err := BuildRangeConfig(cfg, "x/y", Options{Project: "vd-x", Network: "range", Alias: "x"})
+	if err == nil || !strings.Contains(err.Error(), "network_mode") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestHiddenAliases(t *testing.T) {
+	cfg := sample()
+	svc(cfg, "db")["ports"] = []any{"3306:3306"}
+	out := build(t, cfg, Options{Alias: "mystery-1", Hidden: true})
+	if got := lbl(out, "web", LabelAliases); got != "mystery-1,svc2.mystery-1" {
+		t.Errorf("web aliases = %q", got)
+	}
+	if got := lbl(out, "db", LabelAliases); got != "svc1.mystery-1" {
+		t.Errorf("db aliases = %q", got)
+	}
+	if lbl(out, "db", LabelHidden) != "true" {
+		t.Error("hidden label")
+	}
+}
+
+func TestPublishedMap(t *testing.T) {
+	cfg := Config{"services": map[string]any{
+		"web": map[string]any{"ports": []any{map[string]any{"target": 80.0, "published": "8080"}, "10022:22", "127.0.0.1:9000:9000/udp"}},
+		"db":  map[string]any{"ports": []any{map[string]any{"target": 3306.0, "published": ""}}},
+	}}
+	want := map[string]Published{"8080": {"web", "80"}, "10022": {"web", "22"}, "9000": {"web", "9000"}}
+	if got := PublishedMap(cfg); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestSecurityWarnings(t *testing.T) {
+	cfg := Config{"services": map[string]any{"docker": map[string]any{
+		"privileged": true,
+		"volumes":    []any{map[string]any{"type": "bind", "source": "/var/run/docker.sock", "target": "/var/run/docker.sock"}},
+	}}}
+	if w := SecurityWarnings(cfg); len(w) != 2 {
+		t.Fatalf("warnings = %v", w)
+	}
+	if w := SecurityWarnings(sample()); len(w) != 0 {
+		t.Fatalf("warnings = %v", w)
+	}
+}
