@@ -56,38 +56,6 @@ git clone https://github.com/dover247/vuldeploy.git
 cd vuldeploy && ./install.sh
 ```
 
-### Manual install
-
-```bash
-mkdir vuldeploy && cd vuldeploy
-curl -fsSLO https://raw.githubusercontent.com/dover247/vuldeploy/main/compose.yaml
-curl -fsSL  https://raw.githubusercontent.com/dover247/vuldeploy/main/.env.example -o .env
-```
-
-Edit `.env`:
-
-- `DOCKER_GID`: the output of `getent group docker | cut -d: -f3`.
-- `PUID` and `PGID`: your `id -u` and `id -g`.
-- `VULHUB_DIR`: an absolute path.
-- `VULDEPLOY_SOURCE`: leave it ending in `#main`, or end it with a release tag
-  such as `#v1.1.0`.
-
-Then create the directories and start the container:
-
-```bash
-sudo mkdir -p /opt/vuldeploy/vulhub && sudo chown "$(id -u):$(id -g)" /opt/vuldeploy/vulhub
-mkdir -p data
-docker compose build         # builds the image from VULDEPLOY_SOURCE
-docker compose up -d
-docker compose logs -f        # first start: cloning Vulhub, then "web platform on ..."
-docker compose exec vuldeploy vuldeploy user add admin --admin
-```
-
-**Why the same path?** `VULHUB_DIR` is mounted at the same path inside the
-container and on the host. Labs are started by the host's Docker daemon,
-which resolves their bind mounts on the host. vuldeploy warns at start if the
-paths differ.
-
 **Reaching it from other machines:** the web platform listens on
 `127.0.0.1:5600` by default. To open it up, set `BIND_ADDR=0.0.0.0` in `.env`,
 or put it behind a reverse proxy with HTTPS, or use an SSH tunnel:
@@ -293,20 +261,3 @@ If the attack box routes through a VPN container, allow the range subnet
 - `update` refuses to merge if the checkout has local commits or conflicting
   edits; resolve them with git.
 - Jobs live in memory: restarting the container cancels running ones.
-
-## Development
-
-With Go 1.26 installed, use `go` directly. Without it, `scripts/go` runs the
-toolchain in a container:
-
-```bash
-./scripts/go go test ./...
-./scripts/go go vet ./...
-./scripts/go go build -o build/vuldeploy ./cmd/vuldeploy
-```
-
-Layout: `cmd/vuldeploy` (main), `internal/cli` (commands), `internal/web`
-(HTTP server, API, embedded `static/` front end: plain JS, no build step,
-strict CSP), `internal/lab` (deploy engine), `internal/compose`
-(compose rewriting), `internal/catalog`, `internal/store` (SQLite),
-`internal/jobs`, `internal/docker`, `internal/vulhub`, `internal/config`.
