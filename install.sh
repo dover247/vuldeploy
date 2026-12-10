@@ -9,7 +9,9 @@
 #   --vulhub-dir DIR   Vulhub checkout, absolute path          (VULHUB_DIR, default /opt/vuldeploy/vulhub)
 #   --bind ADDR        address to listen on                    (BIND_ADDR, default 127.0.0.1)
 #   --port PORT        port to listen on                       (PORT, default 5600)
-#   --build            build the image from this checkout instead of pulling it
+#   --source SRC       build from SRC: a git URL with #branch or #tag, or a
+#                      checkout path   (VULDEPLOY_SOURCE, default: this checkout,
+#                      else https://github.com/dover247/vuldeploy.git#main)
 #   --admin NAME       first admin account                     (ADMIN, default admin)
 #   --no-admin         do not create the first admin
 set -eu
@@ -21,7 +23,7 @@ VULHUB_DIR=${VULHUB_DIR:-/opt/vuldeploy/vulhub}
 BIND_ADDR=${BIND_ADDR:-127.0.0.1}
 PORT=${PORT:-5600}
 ADMIN=${ADMIN:-admin}
-BUILD=0
+VULDEPLOY_SOURCE=${VULDEPLOY_SOURCE:-}
 
 say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -32,10 +34,10 @@ while [ $# -gt 0 ]; do
         --vulhub-dir) VULHUB_DIR=$2; shift 2 ;;
         --bind) BIND_ADDR=$2; shift 2 ;;
         --port) PORT=$2; shift 2 ;;
-        --build) BUILD=1; shift ;;
+        --source) VULDEPLOY_SOURCE=$2; shift 2 ;;
         --admin) ADMIN=$2; shift 2 ;;
         --no-admin) ADMIN=; shift ;;
-        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
 done
@@ -64,7 +66,7 @@ for f in compose.yaml .env.example; do
         curl -fsSL "$REPO_RAW/$f" -o "$f" || die "cannot download $f"
     fi
 done
-[ "$BUILD" = 1 ] && [ ! -f Dockerfile ] && die "--build needs a checkout of the repository"
+if [ -z "$VULDEPLOY_SOURCE" ] && [ -f Dockerfile ]; then VULDEPLOY_SOURCE=.; fi
 
 if [ -f .env ]; then
     say "keeping the existing .env"
@@ -74,6 +76,7 @@ else
         -e "s|^PUID=.*|PUID=$PUID|" -e "s|^PGID=.*|PGID=$PGID|" \
         -e "s|^VULHUB_DIR=.*|VULHUB_DIR=$VULHUB_DIR|" \
         -e "s|^BIND_ADDR=.*|BIND_ADDR=$BIND_ADDR|" -e "s|^PORT=.*|PORT=$PORT|" \
+        -e "s|^VULDEPLOY_SOURCE=.*|VULDEPLOY_SOURCE=${VULDEPLOY_SOURCE:-https://github.com/dover247/vuldeploy.git#main}|" \
         .env.example > .env
     chmod 600 .env
 fi
@@ -96,13 +99,8 @@ for d in "$VULHUB_DIR" "$DATA_DIR"; do
 done
 
 # Start -----------------------------------------------------------------------
-if [ "$BUILD" = 1 ]; then
-    say "building the image"
-    docker compose build
-else
-    say "pulling the image"
-    docker compose pull
-fi
+say "building the image from $(sed -n 's/^VULDEPLOY_SOURCE=//p' .env) (a few minutes; it runs the tests)"
+docker compose build
 say "starting vuldeploy (the first start clones Vulhub, about a minute)"
 docker compose up -d
 
@@ -134,4 +132,4 @@ host=$BIND_ADDR
 [ "$host" = 0.0.0.0 ] && host=$(hostname -I 2>/dev/null | awk '{print $1}')
 say "done: open http://${host:-localhost}:$PORT"
 [ "$BIND_ADDR" = 127.0.0.1 ] && echo "    (local only; from another machine: ssh -L $PORT:127.0.0.1:$PORT this-host)"
-echo "    from $INSTALL_DIR: docker compose logs -f (logs), docker compose pull && docker compose up -d (update)"
+echo "    from $INSTALL_DIR: docker compose logs -f (logs), docker compose build && docker compose up -d (update)"
