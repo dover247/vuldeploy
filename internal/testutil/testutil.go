@@ -45,6 +45,8 @@ func Vulhub(t *testing.T, registry string) string {
 	for _, p := range []string{"gotenberg/CVE-2026-40281", "docker/unauthorized-rce", "redis/unauthorized-rce"} {
 		_ = os.MkdirAll(filepath.Join(dir, p), 0o755)
 		_ = os.WriteFile(filepath.Join(dir, p, "README.md"), []byte("# Example\n\nVisit http://your-ip:8080\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(dir, p, "docker-compose.yml"),
+			[]byte("services:\n  web:\n    image: example/web:1\n    ports:\n      - \"8080:8080\"\n"), 0o644)
 	}
 	return dir
 }
