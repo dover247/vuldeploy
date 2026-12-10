@@ -15,7 +15,7 @@
 set -eu
 
 REPO_RAW=${REPO_RAW:-https://raw.githubusercontent.com/dover247/vuldeploy/main}
-here=$(cd "$(dirname "$0")" 2>/dev/null && pwd || pwd)
+here=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || here=$PWD
 INSTALL_DIR=${INSTALL_DIR:-}
 VULHUB_DIR=${VULHUB_DIR:-/opt/vuldeploy/vulhub}
 BIND_ADDR=${BIND_ADDR:-127.0.0.1}
