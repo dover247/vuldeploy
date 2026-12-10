@@ -1,0 +1,11 @@
+# Local install state and secrets
+/data/
+/vulhub/
+.env
+*.db
+*.db-shm
+*.db-wal
+
+# Build output
+/dist/
+/vuldeploy

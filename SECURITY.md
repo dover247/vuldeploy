@@ -1,0 +1,38 @@
+# Security
+
+## Threat model
+
+vuldeploy deploys software that is vulnerable on purpose. Treat the host it
+runs on as a lab machine.
+
+- **The Docker socket is root.** The container mounts
+  `/var/run/docker.sock`. Web admins, anyone who can `docker compose exec`
+  into the container, and anyone who can run the CLI have root on the host.
+- **Users are confined, not sandboxed.** Plain users only see and act on
+  their own range, under quotas. Their labs have no internet access, a memory
+  cap and an expiry time. By default, users cannot deploy environments that
+  need privileged mode, extra capabilities or the Docker socket.
+- **Privileged labs can escape.** An environment that runs privileged
+  (admins, or users when `user_risky_envs` is on) can take over the host
+  whatever its network.
+- **No ports are published.** Labs are only reachable from inside a range
+  network. Do not change that on an internet-facing host.
+
+## Recommendations
+
+- Run vuldeploy on a dedicated VM or machine, not on a host with other
+  services or data.
+- Keep the web platform on `127.0.0.1` (the default), or put it behind a
+  reverse proxy with HTTPS. Sessions use cookies, and passwords travel in the
+  clear over plain HTTP.
+- Make only people you would give root to admins.
+
+## Reporting a vulnerability
+
+Please report vulnerabilities in vuldeploy itself privately, through
+GitHub's "Report a vulnerability" button on the repository's Security tab,
+not as a public issue.
+
+Vulnerabilities in the Vulhub environments are the point of the project:
+report them upstream only if an environment does not reproduce what its
+README describes.
