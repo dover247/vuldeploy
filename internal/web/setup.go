@@ -1,19 +1,20 @@
 package web
 
 // First start: with no accounts, the login page becomes a form that
-// creates the first admin. It needs a one-time code printed in the server
-// log, so only someone with access to the host can claim the platform.
+// creates the first admin, as in Portainer. It is open for SetupWindow
+// after vuldeploy starts with no accounts; after that, a restart reopens it.
 
 import (
 	"crypto/rand"
-	"crypto/subtle"
-	"encoding/base32"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/dover247/vuldeploy/internal/store"
 )
+
+// SetupWindow is how long the first-admin form stays open.
+const SetupWindow = 15 * time.Minute
 
 func randomBytes(n int) []byte {
 	b := make([]byte, n)
@@ -23,16 +24,11 @@ func randomBytes(n int) []byte {
 	return b
 }
 
-func setupCode() string {
-	c := strings.ToLower(base32.StdEncoding.EncodeToString(randomBytes(5)))
-	return c[:4] + "-" + c[4:]
-}
-
-// SetupCode is the code that creates the first admin ("" once one exists).
-func (s *Server) SetupCode() string {
+// SetupOpen reports whether the first admin can still be created.
+func (s *Server) SetupOpen() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.setup
+	return time.Now().Before(s.setupUntil)
 }
 
 func (s *Server) createFirstAdmin(w http.ResponseWriter, r *http.Request) {
@@ -46,34 +42,20 @@ func (s *Server) createFirstAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if s.lockedOut(ip) {
-		redirect(w, "/?login=locked")
-		return
-	}
-	if n, err := s.DB.CountUsers(); err != nil || n > 0 {
+	if !s.SetupOpen() {
 		redirect(w, "/")
 		return
 	}
-	code := strings.ToLower(strings.TrimSpace(r.PostForm.Get("code")))
-	s.mu.Lock()
-	want := s.setup
-	ok := want != "" && subtle.ConstantTimeCompare([]byte(code), []byte(want)) == 1
-	if ok {
-		s.setup = "" // one use, even if creating the account fails below
-	}
-	s.mu.Unlock()
-	if !ok {
-		s.loginFailed(ip)
-		time.Sleep(time.Second)
-		redirect(w, "/?setup=code")
+	// One admin, even with two forms sent at once.
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
+	if n, err := s.DB.CountUsers(); err != nil || n > 0 {
+		redirect(w, "/")
 		return
 	}
 	name := strings.ToLower(strings.TrimSpace(r.PostForm.Get("username")))
 	u, err := s.DB.CreateUser(name, r.PostForm.Get("password"), store.RoleAdmin, false)
 	if err != nil {
-		s.mu.Lock()
-		s.setup = want // let them fix the name or password
-		s.mu.Unlock()
 		redirect(w, "/?setup=invalid")
 		return
 	}

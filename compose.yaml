@@ -1,15 +1,5 @@
-# vuldeploy: https://github.com/dover247/vuldeploy
-#
-#   docker compose up -d                          # start, then open http://localhost:5600
-#   docker compose pull && docker compose up -d   # update
-#
-# Settings (optional) go in a .env file next to this one:
-#   BIND_ADDR=0.0.0.0     listen on every address (default 127.0.0.1: local only)
-#   PORT=5600             web platform
-#   LAB_PORT=5601         labs opened in the browser
-#   PUBLIC_URL=           the address users open, shown in logs and links
-#   VULHUB_DIR=/opt/vuldeploy/vulhub   Vulhub checkout (absolute path)
-#   TZ=UTC
+# vuldeploy with Docker Compose (the same as the docker run command in the
+# README): docker compose up -d, then open http://localhost:5600
 #
 # WARNING: the container controls Docker on this host through its socket.
 # Web admins, and anyone who can exec into the container, have root on the
@@ -17,22 +7,15 @@
 services:
   vuldeploy:
     image: thescriptkid22/vuldeploy:latest
+    container_name: vuldeploy
     restart: unless-stopped
-    init: false              # the image runs tini itself
     ports:
-      - "${BIND_ADDR:-127.0.0.1}:${PORT:-5600}:5600"
-      - "${BIND_ADDR:-127.0.0.1}:${LAB_PORT:-5601}:${LAB_PORT:-5601}"
-    environment:
-      VULDEPLOY_VULHUB_DIR: ${VULHUB_DIR:-/opt/vuldeploy/vulhub}
-      VULDEPLOY_PUBLIC_URL: ${PUBLIC_URL:-}
-      VULDEPLOY_LAB_LISTEN: 0.0.0.0:${LAB_PORT:-5601}
-      TZ: ${TZ:-UTC}
+      - "5600:5600"   # web platform
+      - "5601:5601"   # labs opened in the browser (keep the same number)
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      # Same path inside and outside: labs are started by the host's Docker
-      # daemon, which resolves their bind mounts on the host. Cloned on the
-      # first start.
-      - ${VULHUB_DIR:-/opt/vuldeploy/vulhub}:${VULHUB_DIR:-/opt/vuldeploy/vulhub}
-      # Users, progress, audit log, settings (data/config.toml).
-      - ./data:/data
-    stop_grace_period: 30s   # lets running jobs wind down
+      - vuldeploy:/data
+
+volumes:
+  vuldeploy:
+    name: vuldeploy

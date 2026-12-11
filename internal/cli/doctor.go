@@ -29,7 +29,7 @@ func (a *app) cmdDoctor() *cobra.Command {
 			}
 
 			if v, err := docker.Run(ctx, nil, "version", "--format", "{{.Server.Version}}"); err != nil {
-				report("FAIL", "Docker: cannot reach the daemon", "mount /var/run/docker.sock into the container (see compose.yaml)")
+				report("FAIL", "Docker: cannot reach the daemon", "run the container with -v /var/run/docker.sock:/var/run/docker.sock")
 			} else {
 				report("ok", "Docker "+strings.TrimSpace(v), "")
 			}
@@ -40,7 +40,7 @@ func (a *app) cmdDoctor() *cobra.Command {
 			}
 
 			if cat, err := a.catalog(); err != nil {
-				report("FAIL", "Vulhub: "+err.Error(), "run 'vuldeploy update' to clone it into "+a.s.VulhubDir)
+				report("FAIL", "Vulhub: "+err.Error(), "on a first start, wait a minute for the download; else run 'vuldeploy update' to clone it into "+a.s.VulhubDir)
 			} else {
 				report("ok", fmt.Sprintf("Vulhub: %d environments in %s", len(cat.Environments), a.s.VulhubDir), "")
 				if !vulhub.IsCheckout(ctx, a.s.VulhubDir) {
@@ -71,7 +71,7 @@ func (a *app) cmdDoctor() *cobra.Command {
 			if db, err := a.store(); err != nil {
 				report("FAIL", "Database: "+err.Error(), "")
 			} else if n, err := db.CountUsers(); err == nil && n == 0 {
-				report("warn", "No accounts yet", "open the web page and create the admin with the setup code from the log")
+				report("warn", "No accounts yet", "open the web page to create the admin (restart vuldeploy if setup has closed)")
 			} else if err == nil {
 				report("ok", fmt.Sprintf("Accounts: %d", n), "")
 			}

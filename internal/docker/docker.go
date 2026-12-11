@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -174,6 +175,51 @@ func Self() string {
 	}
 	h, _ := os.Hostname()
 	return h
+}
+
+// Mount is one mount of a container: Source is the path on the host.
+type Mount struct{ Source, Destination string }
+
+// SelfMounts returns the mounts of vuldeploy's own container, or nil when
+// it does not run in one (or cannot inspect itself).
+func SelfMounts(ctx context.Context) []Mount {
+	self := Self()
+	if self == "" {
+		return nil
+	}
+	out, err := Run(ctx, nil, "inspect", "--format", "{{json .Mounts}}", self)
+	if err != nil {
+		return nil
+	}
+	var mounts []Mount
+	if json.Unmarshal([]byte(out), &mounts) != nil {
+		return nil
+	}
+	return mounts
+}
+
+// HostPath returns where path, as this process sees it, is on the host:
+// labs are started by the host's daemon, which resolves bind mounts there.
+// With no mounts (not in a container) the path is the same; ok is false
+// when the path is in the container's own filesystem, which the host
+// cannot mount.
+func HostPath(mounts []Mount, path string) (string, bool) {
+	if mounts == nil {
+		return path, true
+	}
+	path = filepath.Clean(path)
+	best := ""
+	source := ""
+	for _, m := range mounts {
+		d := filepath.Clean(m.Destination)
+		if (path == d || strings.HasPrefix(path, d+"/")) && len(d) > len(best) {
+			best, source = d, m.Source
+		}
+	}
+	if best == "" {
+		return path, false
+	}
+	return filepath.Join(source, strings.TrimPrefix(path, best)), true
 }
 
 // NetworkRemove removes a network, first detaching vuldeploy's own

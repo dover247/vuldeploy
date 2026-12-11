@@ -103,7 +103,9 @@ kbd { font-size: 11px; padding: 1px 6px; border: 1px solid var(--line-2); border
 .i.fill svg { fill: currentColor; }
 
 /* Login --------------------------------------------------------------------- */
-body.mode-login #app, body.mode-setup #app { display: none; }
+body.mode-login #app, body.mode-setup #app, body.mode-closed #app { display: none; }
+body.mode-closed #login-form, body.mode-closed #setup { display: none; }
+body:not(.mode-closed) #setup-closed { display: none; }
 body.mode-app #login { display: none; }
 body.mode-setup #login-form { display: none; }
 body.mode-login #setup { display: none; }

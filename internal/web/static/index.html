@@ -32,17 +32,14 @@
     </form>
     <form id="setup" method="post" action="/setup">
       <p class="setup-intro">Welcome! Create the admin account to get started.</p>
-      <label class="field"><span>Setup code</span>
-        <input name="code" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="abcd-efgh" required autofocus></label>
-      <p class="muted small">Shown in the server log: <code>docker compose logs | grep 'setup code'</code></p>
       <label class="field"><span>Admin username</span>
-        <input name="username" value="admin" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+        <input name="username" value="admin" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
       <label class="field"><span>Password</span>
         <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
-      <p id="setup-code" class="alert bad" hidden>That setup code is wrong. Copy it from the server log.</p>
       <p id="setup-invalid" class="alert bad" hidden>Use a username of letters and digits and a password of at least 8 characters.</p>
       <button type="submit" class="btn primary block">Create admin and log in</button>
     </form>
+    <p id="setup-closed">No admin account was created in the first 15 minutes, so setup is closed. Restart vuldeploy (<code>docker restart vuldeploy</code>) and create it right away.</p>
     <div class="login-foot">vuldeploy {{VERSION}}</div>
   </div>
 </section>

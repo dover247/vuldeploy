@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dover247/vuldeploy/internal/catalog"
@@ -68,10 +69,14 @@ func UserRange(username string) Range {
 // Engine deploys and finds labs.
 type Engine struct {
 	S *config.Settings
+	// Preparing is set while Vulhub is cloned on the first start.
+	Preparing atomic.Bool
 
-	mu       sync.Mutex
-	cat      *catalog.Catalog
-	catMtime time.Time
+	mu         sync.Mutex
+	cat        *catalog.Catalog
+	catMtime   time.Time
+	mountsOnce sync.Once
+	mounts     []docker.Mount
 }
 
 // New returns an engine for settings.
@@ -79,6 +84,9 @@ func New(s *config.Settings) *Engine { return &Engine{S: s} }
 
 // Catalog returns the catalog, reloading it when the registry changes.
 func (e *Engine) Catalog() (*catalog.Catalog, error) {
+	if e.Preparing.Load() {
+		return nil, Errorf("Vulhub is still downloading (first start); try again in a minute")
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	info, err := os.Stat(filepath.Join(e.S.VulhubDir, catalog.RegistryFile))
@@ -94,6 +102,15 @@ func (e *Engine) Catalog() (*catalog.Catalog, error) {
 		e.catMtime = info.ModTime()
 	}
 	return c, nil
+}
+
+// hostPath maps a path as vuldeploy sees it to the host's view of it.
+func (e *Engine) hostPath(ctx context.Context) func(string) string {
+	e.mountsOnce.Do(func() { e.mounts = docker.SelfMounts(ctx) })
+	return func(p string) string {
+		h, _ := docker.HostPath(e.mounts, p)
+		return h
+	}
 }
 
 // ProjectDir holds a project's generated files.
@@ -495,6 +512,7 @@ func (e *Engine) Deploy(ctx context.Context, r Range, env *catalog.Environment, 
 	if err != nil {
 		return nil, err
 	}
+	compose.MapBindSources(rendered, e.hostPath(ctx))
 	dir := e.ProjectDir(project)
 	file := filepath.Join(dir, ComposeName)
 	if err := writePrivate(file, rendered); err != nil {

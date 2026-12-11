@@ -203,3 +203,24 @@ func TestSecurityWarnings(t *testing.T) {
 		t.Fatalf("warnings = %v", w)
 	}
 }
+
+func TestMapBindSources(t *testing.T) {
+	var c Config
+	_ = json.Unmarshal([]byte(`{
+	  "services": {"web": {"volumes": [
+	    {"type": "bind", "source": "/data/vulhub/x/www", "target": "/var/www"},
+	    {"type": "volume", "source": "dbdata", "target": "/var/lib/mysql"}]}},
+	  "configs": {"conf": {"file": "/data/vulhub/x/app.conf"}}
+	}`), &c)
+	MapBindSources(c, func(p string) string { return "/host" + p })
+	vols := c["services"].(map[string]any)["web"].(map[string]any)["volumes"].([]any)
+	if got := vols[0].(map[string]any)["source"]; got != "/host/data/vulhub/x/www" {
+		t.Errorf("bind source: %v", got)
+	}
+	if got := vols[1].(map[string]any)["source"]; got != "dbdata" {
+		t.Errorf("named volume changed: %v", got)
+	}
+	if got := c["configs"].(map[string]any)["conf"].(map[string]any)["file"]; got != "/host/data/vulhub/x/app.conf" {
+		t.Errorf("config file: %v", got)
+	}
+}

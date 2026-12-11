@@ -6,7 +6,7 @@ Issues and pull requests are welcome.
 go test ./...
 go vet ./...
 gofmt -l .                            # must print nothing
-docker build -t thescriptkid22/vuldeploy . # then docker compose up -d runs your build
+docker build -t thescriptkid22/vuldeploy .   # then the README's docker run uses it
 ```
 
 - The front end in `internal/web/static/` is plain JavaScript with no build

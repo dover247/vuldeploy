@@ -19,45 +19,46 @@ Admins manage users and quotas.
 On a Linux x86-64 machine with Docker:
 
 ```bash
-mkdir vuldeploy && cd vuldeploy
-curl -fsSLO https://raw.githubusercontent.com/dover247/vuldeploy/main/compose.yaml
-docker compose up -d
+docker run -d --name vuldeploy --restart unless-stopped \
+  -p 5600:5600 -p 5601:5601 \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v vuldeploy:/data \
+  thescriptkid22/vuldeploy
 ```
 
-Open **http://localhost:5600** and follow the setup page (the first start
-takes a minute to download Vulhub).
+Open **http://your-server:5600** and create the admin account. The setup page
+is open for 15 minutes after the start; if it closes, run
+`docker restart vuldeploy`.
 
-On a remote server, connect with
-`ssh -L 5600:localhost:5600 -L 5601:localhost:5601 you@server`, or put
-`BIND_ADDR=0.0.0.0` in a `.env` file to open it to your network.
+Port 5600 is the web platform and 5601 opens labs in the browser. To keep
+them local, use `-p 127.0.0.1:5600:5600 -p 127.0.0.1:5601:5601` and connect
+with `ssh -L 5600:localhost:5600 -L 5601:localhost:5601 you@server`.
+Prefer Compose? [compose.yaml](compose.yaml) does the same.
 
 ## Manage
 
-Run these in the `vuldeploy` folder:
-
 | Task | Command |
 |---|---|
-| Start | `docker compose up -d` |
-| Stop | `docker compose stop` |
-| Logs | `docker compose logs -f` |
-| Update vuldeploy | `docker compose pull && docker compose up -d` |
-| Update Vulhub | Admin → System → Update, or `docker compose exec vuldeploy vuldeploy update` |
-| Add a user | Admin → Users, or `docker compose exec vuldeploy vuldeploy user add NAME` |
-| Reset a password | `docker compose exec vuldeploy vuldeploy user passwd NAME` |
-| Start labs after a reboot | Dashboard → Start, or `docker compose exec vuldeploy vuldeploy start --all` |
-| Something is wrong | `docker compose exec vuldeploy vuldeploy doctor` |
+| Start / stop | `docker start vuldeploy` / `docker stop vuldeploy` |
+| Logs | `docker logs -f vuldeploy` |
+| Update vuldeploy | `docker pull thescriptkid22/vuldeploy && docker rm -f vuldeploy`, then the install command again |
+| Update Vulhub | Admin → System → Update, or `docker exec vuldeploy vuldeploy update` |
+| Add a user | Admin → Users, or `docker exec -it vuldeploy vuldeploy user add NAME` |
+| Reset a password | `docker exec -it vuldeploy vuldeploy user passwd NAME` |
+| Start labs after a reboot | Dashboard → Start, or `docker exec vuldeploy vuldeploy start --all` |
+| Something is wrong | `docker exec vuldeploy vuldeploy doctor` |
 
-vuldeploy restarts on its own after a reboot. Labs come back stopped.
-Updates keep your users, progress and settings.
+Everything (users, progress, settings, the Vulhub copy) is in the `vuldeploy`
+volume, which updates keep. vuldeploy restarts on its own after a reboot;
+labs come back stopped.
 
 ## Uninstall
 
 ```bash
-cd vuldeploy
-docker compose down --rmi all
 docker ps -aq --filter label=vuldeploy.env | xargs -r docker rm -f -v
+docker rm -f vuldeploy && docker volume rm vuldeploy
 docker network ls --format '{{.Name}}' | grep -E '^(vuldeploy$|vdu?-)' | xargs -r docker network rm
-cd .. && sudo rm -rf vuldeploy /opt/vuldeploy
+docker image rm thescriptkid22/vuldeploy
 ```
 
 ## Using it
@@ -94,7 +95,7 @@ the alias from [Command line](#command-line):
 The same tool runs in the container:
 
 ```bash
-alias vuldeploy='docker compose exec vuldeploy vuldeploy'
+alias vuldeploy='docker exec -it vuldeploy vuldeploy'
 vuldeploy list -s tomcat        # search the catalog
 vuldeploy up 305 --wait         # deploy by ID, path, CVE or name; ranges like 1-10
 vuldeploy status                # running labs, IPs and ports
@@ -105,9 +106,9 @@ vuldeploy --help                # everything else
 ## Configuration
 
 The defaults suit most setups. `vuldeploy config` shows every setting and
-where its value comes from. To change one, add it to `data/config.toml`
-(`sudo nano data/config.toml`), for example `lab_ttl = "4h"` or
-`user_max_labs = 5`, then run `docker compose restart`.
+where its value comes from. To change one, add it to `/data/config.toml`
+(`docker exec -it vuldeploy vi /data/config.toml`), for example
+`lab_ttl = "4h"` or `user_max_labs = 5`, then run `docker restart vuldeploy`.
 
 ## Known limitations
 
@@ -115,6 +116,7 @@ where its value comes from. To change one, add it to `data/config.toml`
   which.
 - Some images exist for one CPU architecture only.
 - A browser shows one opened lab at a time: opening another switches it.
+- Publish the lab port as the same number on the host (5601:5601).
 - Privileged environments can escape to the host. Users can't deploy them
   unless an admin allows it.
 
