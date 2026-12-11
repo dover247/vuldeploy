@@ -16,21 +16,34 @@ Admins manage users and quotas.
 
 ## Install
 
-You need Linux with Docker and the Compose plugin.
+You need a Linux x86-64 machine with Docker and the Compose plugin.
 
 ```bash
 mkdir vuldeploy && cd vuldeploy
 curl -fsSLO https://raw.githubusercontent.com/dover247/vuldeploy/main/compose.yaml
 docker compose up -d
+```
+
+The first start clones Vulhub, which takes up to a minute. Then get the
+one-time setup code (no output yet means it is still cloning):
+
+```bash
 docker compose logs | grep 'setup code'
 ```
 
-The first start clones Vulhub, which takes about a minute. Then open
-**http://localhost:5600**, enter the setup code and choose the admin password.
+Open **http://localhost:5600**, enter the setup code and choose the admin
+password.
 
-To reach it from other machines, put `BIND_ADDR=0.0.0.0` in a `.env` file
-next to `compose.yaml` and run `docker compose up -d`. The other settings are
-listed at the top of `compose.yaml`.
+**On a remote machine**, it listens on 127.0.0.1 only. Either use an SSH
+tunnel from your computer:
+
+```bash
+ssh -L 5600:127.0.0.1:5600 -L 5601:127.0.0.1:5601 you@server
+```
+
+or open it to your network: put `BIND_ADDR=0.0.0.0` in a `.env` file next to
+`compose.yaml`, then run `docker compose up -d`. The other settings (ports,
+Vulhub folder) are listed at the top of `compose.yaml`.
 
 ## Update
 
@@ -83,7 +96,8 @@ cd .. && sudo rm -rf vuldeploy /opt/vuldeploy
 Press **Ctrl K** anywhere to jump to a page, lab or environment.
 
 **Reaching labs:** click **Open** on a lab's card to use it in a new browser
-tab (through port 5601). For other tools, work from inside the range:
+tab (through port 5601). For other tools, work from inside the range, with
+the alias from [Command line](#command-line):
 
 - `vuldeploy shell` opens a toolbox container on the range.
 - `vuldeploy connect <container>` attaches your own container, such as Kali,
@@ -112,9 +126,9 @@ vuldeploy --help                # everything else
 ## Configuration
 
 The defaults suit most setups. `vuldeploy config` shows every setting and
-where its value comes from. To change one, add it to `data/config.toml`, for
-example `lab_ttl = "4h"` or `user_max_labs = 5`, then run
-`docker compose restart`.
+where its value comes from. To change one, add it to `data/config.toml`
+(`sudo nano data/config.toml`), for example `lab_ttl = "4h"` or
+`user_max_labs = 5`, then run `docker compose restart`.
 
 ## Known limitations
 

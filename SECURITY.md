@@ -15,8 +15,9 @@ runs on as a lab machine.
 - **Privileged labs can escape.** An environment that runs privileged
   (admins, or users when `user_risky_envs` is on) can take over the host
   whatever its network.
-- **No ports are published.** Labs are only reachable from inside a range
-  network. Do not change that on an internet-facing host.
+- **Labs publish no ports.** They are only reachable from inside a range
+  network, or through the lab port below. Do not change that on an
+  internet-facing host.
 - **Opening labs in the browser.** The lab port (5601) forwards to a lab
   only for its owner, with a valid session. vuldeploy's own cookies are
   removed before a request reaches the lab, and the API refuses requests
@@ -29,8 +30,8 @@ runs on as a lab machine.
 
 - Run vuldeploy on a dedicated VM or machine, not on a host with other
   services or data.
-- Keep the web platform on `127.0.0.1` (the default), or put it behind a
-  reverse proxy with HTTPS. Sessions use cookies, and passwords travel in the
+- Keep both ports (5600 and 5601) on `127.0.0.1` (the default) and use an
+  SSH tunnel, or put them behind a reverse proxy with HTTPS. Sessions use cookies, and passwords travel in the
   clear over plain HTTP.
 - Make only people you would give root to admins.
 
