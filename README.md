@@ -14,35 +14,32 @@ Admins manage users and quotas.
 >
 > vuldeploy is an independent project, not affiliated with Vulhub.
 
-## Install and update
+## Install
 
-You need Linux with Docker, the Compose plugin and git. One command installs
-vuldeploy, and running it again updates it:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/dover247/vuldeploy/main/install.sh | sh
-```
-
-It clones this repository into `~/vuldeploy` and starts it with
-`docker compose up -d --build`. The first start clones Vulhub. At the end it
-prints a **setup code**.
-
-Open **http://localhost:5600**, enter the setup code and choose the admin
-password.
-
-To reach it from other machines, add `--bind 0.0.0.0`:
-`curl -fsSL ... | sh -s -- --bind 0.0.0.0`.
-
-Or do the same by hand:
+You need Linux with Docker and the Compose plugin.
 
 ```bash
-git clone https://github.com/dover247/vuldeploy && cd vuldeploy
-docker compose up -d --build                # install
-git pull && docker compose up -d --build    # update
-docker compose logs | grep 'setup code'     # the first admin's setup code
+mkdir vuldeploy && cd vuldeploy
+curl -fsSLO https://raw.githubusercontent.com/dover247/vuldeploy/main/compose.yaml
+docker compose up -d
+docker compose logs | grep 'setup code'
 ```
 
-Your users, progress and settings in `data/` are kept across updates.
+The first start clones Vulhub, which takes about a minute. Then open
+**http://localhost:5600**, enter the setup code and choose the admin password.
+
+To reach it from other machines, put `BIND_ADDR=0.0.0.0` in a `.env` file
+next to `compose.yaml` and run `docker compose up -d`. The other settings are
+listed at the top of `compose.yaml`.
+
+## Update
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+Users, progress and settings in `data/` are kept. To stay on a release,
+change `latest` in `compose.yaml` to a version such as `1.2`.
 
 ## Manage
 
@@ -61,14 +58,11 @@ Run these in the `vuldeploy` folder:
 
 vuldeploy restarts on its own after a reboot. Labs come back stopped.
 
-The address, ports and Vulhub folder can be changed in `.env` (see
-`.env.example`). Apply changes with `docker compose up -d`.
-
 ## Uninstall
 
 ```bash
-cd ~/vuldeploy
-docker compose down --rmi local
+cd vuldeploy
+docker compose down --rmi all
 docker ps -aq --filter label=vuldeploy.env | xargs -r docker rm -f -v
 docker network ls --format '{{.Name}}' | grep -E '^(vuldeploy$|vdu?-)' | xargs -r docker network rm
 cd .. && sudo rm -rf vuldeploy /opt/vuldeploy
