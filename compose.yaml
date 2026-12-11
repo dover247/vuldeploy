@@ -1,22 +1,27 @@
-# vuldeploy. In this folder (a clone of the repository):
+# vuldeploy: https://github.com/dover247/vuldeploy
 #
-#   docker compose up -d --build              # install, or apply an update
-#   git pull && docker compose up -d --build  # update
-#   docker compose logs | grep 'setup code'   # code for the first admin
+#   docker compose up -d                          # start
+#   docker compose pull && docker compose up -d   # update
+#   docker compose logs | grep 'setup code'       # code for the first admin
 #
-# Every setting has a default; override them in .env (see .env.example).
+# Settings (optional) go in a .env file next to this one:
+#   BIND_ADDR=0.0.0.0     listen on every address (default 127.0.0.1: local only)
+#   PORT=5600             web platform
+#   LAB_PORT=5601         labs opened in the browser
+#   PUBLIC_URL=           the address users open, shown in logs and links
+#   VULHUB_DIR=/opt/vuldeploy/vulhub   Vulhub checkout (absolute path)
+#   TZ=UTC
 #
 # WARNING: the container controls Docker on this host through its socket.
 # Web admins, and anyone who can exec into the container, have root on the
 # host. Plain users are confined to their own range and quotas.
 services:
   vuldeploy:
-    build: .
+    image: dover247/vuldeploy:latest
     restart: unless-stopped
     init: false              # the image runs tini itself
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${PORT:-5600}:5600"
-      # Labs open in the browser on this port.
       - "${BIND_ADDR:-127.0.0.1}:${LAB_PORT:-5601}:${LAB_PORT:-5601}"
     environment:
       VULDEPLOY_VULHUB_DIR: ${VULHUB_DIR:-/opt/vuldeploy/vulhub}
