@@ -458,7 +458,16 @@ function skeleton() {
 
 // endpointRow shows one port of a lab: IP:port first (click to copy), and the
 // DNS name on the range under it.
-function endpointRow(ep, running) {
+// Ports that are almost never a web page: no Open button for them.
+const NOT_WEB = new Set([21, 22, 23, 25, 53, 110, 111, 135, 139, 143, 389, 445, 873, 1099, 1433, 1521, 2181, 3306, 3389,
+  4369, 5432, 5672, 5900, 6379, 9042, 9092, 11211, 27017, 61616]);
+function openUrl(project, ep) {
+  const to = `${ep.ip}:${ep.port}`;
+  return `http://${location.hostname}:${state.me.lab_port}/__vuldeploy/open?` + new URLSearchParams({ lab: project, to });
+}
+// endpointRow shows one port of a lab. project is set for the user's own
+// labs, which can be opened in the browser.
+function endpointRow(ep, running, project) {
   const has = !!ep.ip;
   const addr = has ? `${ep.ip}:${ep.port}` : `${ep.name}:${ep.port}`;
   const ip = h("span", { class: "ip", title: "Click to copy" }, has ? ep.ip : ep.name, h("span", { class: "port" }, ":" + ep.port),
@@ -466,9 +475,11 @@ function endpointRow(ep, running) {
   ip.onclick = () => copy(addr, "Copied the address", row);
   const name = has ? h("span", { class: "name", title: "Click to copy the range name" }, `${ep.name}:${ep.port}`) : h("span", { class: "name" }, running ? "no IP yet" : "start the lab to get an IP");
   if (has) name.onclick = () => copy(`${ep.name}:${ep.port}`, "Copied the range name", row);
+  const canOpen = project && has && running && state.me.lab_port && ep.proto === "tcp" && !NOT_WEB.has(+ep.port);
   const row = h("div", { class: "endpoint" + (has ? "" : " off") },
     h("span", { class: "svc", title: ep.service }, ep.service),
     h("div", { class: "addr" }, ip, name),
+    canOpen ? h("a", { class: "btn sm primary", href: openUrl(project, ep), target: "_blank", rel: "noopener", title: "Open this port in a new tab" }, icon("external"), "Open") : null,
     copyBtn(addr, "Copied the address", "Copy address"));
   return row;
 }
@@ -486,6 +497,38 @@ function tickExpiry(el) {
   el.classList.toggle("gone", left <= 0);
 }
 
+// Small, single-container labs with a clear walkthrough.
+const STARTERS = [
+  ["flask/ssti", "Template injection in a tiny Flask app"],
+  ["php/CVE-2012-1823", "PHP-CGI argument injection to code execution"],
+  ["tomcat/CVE-2017-12615", "Upload a JSP web shell with HTTP PUT"],
+  ["struts2/s2-045", "OGNL injection through a header"],
+  ["thinkphp/5-rce", "ThinkPHP 5 remote code execution"],
+];
+// welcome replaces the empty dashboard: how it works, and labs to start with.
+function welcome() {
+  const list = h("div", { class: "starters" }, h("div", { class: "skeleton", style: "height:140px" }));
+  loadCatalog().then(() => {
+    const rows = STARTERS.map(([path, why]) => [state.envs.find(e => e.path === path), why]).filter(([e]) => e);
+    put(list, rows.map(([e, why]) => h("div", { class: "starter" },
+      h("div", { class: "grow" },
+        h("a", { href: `#catalog/${e.id}`, onclick: ev => { ev.preventDefault(); showEnv(e.id); } }, e.path),
+        h("div", { class: "muted small" }, why)),
+      btn("Deploy", () => deploy([e.id]), { cls: "sm primary", ic: "rocket" }))));
+  }).catch(() => put(list));
+  const reach = state.me.lab_port ? "Open it in your browser with the Open button on its card."
+    : "Reach it at its IP from a machine on your range network.";
+  return h("div", { class: "welcome" },
+    h("h3", {}, "Welcome! Here is how it works"),
+    h("ol", { class: "steps" },
+      h("li", {}, h("strong", {}, "Deploy a lab. "), "Pick one below, or browse the catalog."),
+      h("li", {}, h("strong", {}, "Attack it. "), reach),
+      h("li", {}, h("strong", {}, "Learn. "), "Click the lab's name for its walkthrough, then mark it solved.")),
+    h("h3", {}, "Good first labs"), list,
+    h("div", { class: "row" },
+      btn("Browse the catalog", () => { location.hash = "#catalog"; }, { ic: "catalog" }),
+      btn("Mystery lab", () => { location.hash = "#practice"; }, { cls: "ghost", ic: "shuffle" })));
+}
 function labCard(l, { owner = false } = {}) {
   const st = { running: "running", partial: "partial", stopped: "stopped" }[l.state] || "stopped";
   const title = l.hidden
@@ -503,7 +546,7 @@ function labCard(l, { owner = false } = {}) {
   const eps = l.endpoints || [];
   const running = l.state !== "stopped";
   const endpoints = eps.length
-    ? eps.map(ep => endpointRow(ep, running))
+    ? eps.map(ep => endpointRow(ep, running, owner ? null : l.project))
     : [h("div", { class: "endpoint off" }, h("span", { class: "svc" }, "ip"),
       h("div", { class: "addr" }, h("span", { class: "ip" }, l.ip || "—"), h("span", { class: "name" }, "no ports published")),
       l.ip ? copyBtn(l.ip, "Copied the IP") : null)];
@@ -611,9 +654,7 @@ async function viewDashboard() {
   const drawLabs = labs => {
     put(labsBox, labs.length
       ? h("div", { class: "lab-grid", id: "labs" }, labs.map(l => labCard(l)))
-      : empty("rocket", "No labs yet", "Deploy a vulnerable environment from the catalog, or let a mystery lab surprise you.",
-        btn("Browse the catalog", () => { location.hash = "#catalog"; }, { cls: "primary", ic: "catalog" }),
-        btn("Mystery lab", () => { location.hash = "#practice"; }, { ic: "shuffle" })));
+      : welcome());
   };
   const limits = [];
   const q = o.quota;
@@ -837,7 +878,7 @@ async function showEnv(id, reload = false) {
       h("div", { class: "section-head" }, h("h3", {}, "Your lab"), pill(deployed.state, { running: "running", partial: "partial" }[deployed.state] || "stopped"),
         h("span", { class: "spacer" }), h("span", { class: "muted small" }, "Click an address to copy it")),
       h("div", { class: "endpoints", style: "padding:0" }, deployed.endpoints.length
-        ? deployed.endpoints.map(ep => endpointRow(ep, deployed.state !== "stopped"))
+        ? deployed.endpoints.map(ep => endpointRow(ep, deployed.state !== "stopped", deployed.project))
         : h("div", { class: "muted small" }, "This environment publishes no ports.")))
     : h("div", { class: "alert info" }, icon("network"), h("div", {}, "Once deployed, it gets an IP on your range network ",
       h("span", { class: "mono" }, state.me.range.network), " and the name ", h("span", { class: "mono" }, e.alias), ". Addresses show up here and in the walkthrough."));
@@ -847,12 +888,11 @@ async function showEnv(id, reload = false) {
 
   // Tabs.
   const readme = h("div", { class: "markdown" });
-  const lang = h("select", { "aria-label": "Language" }, ...data.readmes.map(r => h("option", { value: r.includes("zh") ? "1" : "0" }, r.includes("zh") ? "中文" : "English")));
   const raw = h("input", { type: "checkbox" });
   const addrNote = h("div", {});
   const loadReadme = async () => {
     put(readme, h("div", { class: "skeleton", style: "height:200px" }));
-    const q = new URLSearchParams({ zh: lang.value || "0", raw: raw.checked ? "1" : "0" });
+    const q = new URLSearchParams({ raw: raw.checked ? "1" : "0" });
     const r = await api(`/api/envs/${id}/readme?${q}`).catch(err => ({ text: "Could not load the README: " + err.message }));
     readme.innerHTML = markdown(r.text, id);
     addCodeCopy(readme);
@@ -860,7 +900,7 @@ async function showEnv(id, reload = false) {
       : r.ips ? h("div", { class: "alert ok" }, icon("check"), h("div", {}, "Addresses point to your deployed lab's IPs."))
         : h("div", { class: "alert info" }, icon("info"), h("div", {}, "Addresses use range names. Deploy the lab to see its IPs here.")));
   };
-  lang.onchange = raw.onchange = loadReadme;
+  raw.onchange = loadReadme;
   const notes = h("textarea", { placeholder: "Payloads, what worked, what did not… Saved automatically." }, p.notes || "");
   const saved = h("span", { class: "muted small" }, p.notes ? "Saved" : "");
   let t;
@@ -872,7 +912,7 @@ async function showEnv(id, reload = false) {
     h("div", { style: "flex:1;min-width:0" }, h("strong", {}, s.name), h("div", { class: "mono faint ellipsis" }, s.image)),
     h("div", { class: "chips" }, s.ports.length ? s.ports.map(x => h("span", { class: "tag" }, x)) : h("span", { class: "faint small" }, "no ports")))));
   const panes = {
-    guide: h("div", { class: "stack" }, h("div", { class: "row" }, addrNote, h("span", { class: "spacer" }), data.readmes.length > 1 ? lang : null,
+    guide: h("div", { class: "stack" }, h("div", { class: "row" }, addrNote, h("span", { class: "spacer" }),
       h("label", { class: "check small" }, raw, "original addresses")), readme),
     notes: h("div", { class: "stack" }, h("div", { class: "row" }, h("span", { class: "muted small" }, "Private to you."), h("span", { class: "spacer" }), saved), notes),
     services,
@@ -889,7 +929,7 @@ async function showEnv(id, reload = false) {
     .map(([k, label]) => h("button", { type: "button", "data-k": k, onclick: () => show(k) }, label)));
   put(root, head, h("div", { class: "drawer-scroll" }, h("div", { class: "stack" }, where, warn), tabs, pane));
   show(reload && panes[state.drawerTab] ? state.drawerTab : "guide");
-  if (data.readmes.length) loadReadme(); else put(readme, empty("book", "No walkthrough", "This environment has no README."));
+  if (data.readme) loadReadme(); else put(readme, empty("book", "No walkthrough", "This environment has no README."));
 }
 
 // Practice --------------------------------------------------------------------------
@@ -1304,7 +1344,9 @@ async function boot() {
     const q = new URLSearchParams(location.search);
     $("#login-failed").hidden = q.get("login") !== "failed";
     $("#login-locked").hidden = q.get("login") !== "locked";
-    if (q.has("login")) history.replaceState(null, "", "/");
+    $("#setup-code").hidden = q.get("setup") !== "code";
+    $("#setup-invalid").hidden = q.get("setup") !== "invalid";
+    if (q.has("login") || q.has("setup")) history.replaceState(null, "", "/");
     return;
   }
   for (const d of $$("dialog")) trackClose(d);

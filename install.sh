@@ -8,12 +8,11 @@
 #   --dir DIR          where compose.yaml, .env and data/ go   (INSTALL_DIR, default ./vuldeploy or this checkout)
 #   --vulhub-dir DIR   Vulhub checkout, absolute path          (VULHUB_DIR, default /opt/vuldeploy/vulhub)
 #   --bind ADDR        address to listen on                    (BIND_ADDR, default 127.0.0.1)
-#   --port PORT        port to listen on                       (PORT, default 5600)
+#   --port PORT        port of the web platform                (PORT, default 5600)
+#   --lab-port PORT    port labs open on in the browser        (LAB_PORT, default 5601)
 #   --source SRC       build from SRC: a git URL with #branch or #tag, or a
 #                      checkout path   (VULDEPLOY_SOURCE, default: this checkout,
 #                      else https://github.com/dover247/vuldeploy.git#main)
-#   --admin NAME       first admin account                     (ADMIN, default admin)
-#   --no-admin         do not create the first admin
 set -eu
 
 REPO_RAW=${REPO_RAW:-https://raw.githubusercontent.com/dover247/vuldeploy/main}
@@ -22,7 +21,7 @@ INSTALL_DIR=${INSTALL_DIR:-}
 VULHUB_DIR=${VULHUB_DIR:-/opt/vuldeploy/vulhub}
 BIND_ADDR=${BIND_ADDR:-127.0.0.1}
 PORT=${PORT:-5600}
-ADMIN=${ADMIN:-admin}
+LAB_PORT=${LAB_PORT:-5601}
 VULDEPLOY_SOURCE=${VULDEPLOY_SOURCE:-}
 
 say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
@@ -35,9 +34,8 @@ while [ $# -gt 0 ]; do
         --bind) BIND_ADDR=$2; shift 2 ;;
         --port) PORT=$2; shift 2 ;;
         --source) VULDEPLOY_SOURCE=$2; shift 2 ;;
-        --admin) ADMIN=$2; shift 2 ;;
-        --no-admin) ADMIN=; shift ;;
-        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --lab-port) LAB_PORT=$2; shift 2 ;;
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
 done
@@ -76,6 +74,7 @@ else
         -e "s|^PUID=.*|PUID=$PUID|" -e "s|^PGID=.*|PGID=$PGID|" \
         -e "s|^VULHUB_DIR=.*|VULHUB_DIR=$VULHUB_DIR|" \
         -e "s|^BIND_ADDR=.*|BIND_ADDR=$BIND_ADDR|" -e "s|^PORT=.*|PORT=$PORT|" \
+        -e "s|^LAB_PORT=.*|LAB_PORT=$LAB_PORT|" \
         -e "s|^VULDEPLOY_SOURCE=.*|VULDEPLOY_SOURCE=${VULDEPLOY_SOURCE:-https://github.com/dover247/vuldeploy.git#main}|" \
         .env.example > .env
     chmod 600 .env
@@ -85,6 +84,7 @@ VULHUB_DIR=$(sed -n 's/^VULHUB_DIR=//p' .env)
 DATA_DIR=$(sed -n 's/^DATA_DIR=//p' .env); DATA_DIR=${DATA_DIR:-./data}
 PUID=$(sed -n 's/^PUID=//p' .env); PGID=$(sed -n 's/^PGID=//p' .env)
 BIND_ADDR=$(sed -n 's/^BIND_ADDR=//p' .env); PORT=$(sed -n 's/^PORT=//p' .env)
+LAB_PORT=$(sed -n 's/^LAB_PORT=//p' .env); LAB_PORT=${LAB_PORT:-5601}
 
 # The container user must own both directories; create them now so Docker
 # does not create them as root.
@@ -115,21 +115,12 @@ until [ "$(docker inspect -f '{{.State.Health.Status}}' "$cid" 2>/dev/null)" = h
     sleep 2
 done
 
-if [ -n "$ADMIN" ]; then
-    users=$(docker compose exec -T vuldeploy vuldeploy -q user list --json 2>/dev/null | grep -c '"username"' || true)
-    if [ "${users:-0}" = 0 ]; then
-        if (: </dev/tty) 2>/dev/null; then
-            say "create the first admin, \"$ADMIN\""
-            docker compose exec vuldeploy vuldeploy user add "$ADMIN" --admin </dev/tty
-        else
-            say "no terminal: create the first admin with"
-            echo "    cd $INSTALL_DIR && docker compose exec vuldeploy vuldeploy user add $ADMIN --admin"
-        fi
-    fi
-fi
-
 host=$BIND_ADDR
 [ "$host" = 0.0.0.0 ] && host=$(hostname -I 2>/dev/null | awk '{print $1}')
-say "done: open http://${host:-localhost}:$PORT"
-[ "$BIND_ADDR" = 127.0.0.1 ] && echo "    (local only; from another machine: ssh -L $PORT:127.0.0.1:$PORT this-host)"
-echo "    from $INSTALL_DIR: docker compose logs -f (logs), docker compose build && docker compose up -d (update)"
+code=$(docker compose logs vuldeploy 2>/dev/null | sed -n 's/.*setup code \([a-z0-9-]*\).*/\1/p' | tail -1)
+echo
+say "vuldeploy is running: open http://${host:-localhost}:$PORT"
+[ -n "$code" ] && echo "    Create your admin account there with the setup code: $code"
+[ "$BIND_ADDR" = 127.0.0.1 ] &&
+    echo "    Local only. From another machine: ssh -L $PORT:127.0.0.1:$PORT -L $LAB_PORT:127.0.0.1:$LAB_PORT this-host"
+echo "    Check the setup any time: cd $INSTALL_DIR && docker compose exec vuldeploy vuldeploy doctor"

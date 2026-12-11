@@ -118,7 +118,9 @@ body.mode-login #setup { display: none; }
 .login-brand img { width: 46px; height: 46px; filter: drop-shadow(0 6px 18px rgba(139, 108, 255, .45)); }
 .login-name { font-size: 24px; font-weight: 750; letter-spacing: -.02em; }
 .login-tag { color: var(--muted); font-size: 13px; }
-#login-form { display: flex; flex-direction: column; gap: 14px; }
+#login-form, #setup { display: flex; flex-direction: column; gap: 14px; }
+.setup-intro { margin: 0; }
+#setup .muted { margin: -8px 0 0; }
 .login-foot { margin-top: 20px; text-align: center; color: var(--faint); font-size: 12px; }
 
 /* Layout -------------------------------------------------------------------- */
@@ -535,3 +537,13 @@ dialog::backdrop { background: rgba(3, 6, 14, .62); backdrop-filter: blur(3px); 
   .section-head .row { width: 100%; }
 }
 .chips.nowrap { flex-wrap: nowrap; }
+
+/* Welcome (empty dashboard) and the lab Open button */
+.welcome { display: flex; flex-direction: column; gap: 14px; padding: 22px; border: 1px dashed var(--line); border-radius: 16px; background: var(--bg-2); }
+.welcome h3 { margin: 0; }
+.steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+.starters { display: flex; flex-direction: column; gap: 8px; }
+.starter { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+.starter a { font-weight: 600; }
+.grow { flex: 1; min-width: 0; }
+.endpoint a.btn { text-decoration: none; }

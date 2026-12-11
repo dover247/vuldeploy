@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,25 +31,30 @@ func (a *app) ensureVulhub(ctx context.Context) error {
 
 type mount struct{ Source, Destination string }
 
-// checkMounts warns when vuldeploy runs in a container whose Vulhub
-// checkout is not mounted at the same path as on the host. Labs are
-// started by the host's Docker daemon, which resolves their bind mounts
-// on the host, so the two paths must match.
+// checkMounts warns when the Vulhub checkout is mounted at another path
+// than on the host.
 func (a *app) checkMounts(ctx context.Context) {
-	if _, err := os.Stat("/.dockerenv"); err != nil {
-		return
+	if msg := a.mountProblem(ctx); msg != "" {
+		warn("%s", msg)
 	}
-	self, err := os.Hostname()
-	if err != nil {
-		return
+}
+
+// mountProblem explains why labs cannot use the Vulhub checkout, or is "".
+// Labs are started by the host's Docker daemon, which resolves their bind
+// mounts on the host, so in a container the checkout must be mounted at
+// the same path inside and outside.
+func (a *app) mountProblem(ctx context.Context) string {
+	self := docker.Self()
+	if self == "" {
+		return ""
 	}
 	out, err := docker.Run(ctx, nil, "inspect", "--format", "{{json .Mounts}}", self)
 	if err != nil {
-		return // a custom hostname: nothing to check against
+		return "" // a custom hostname: nothing to check against
 	}
 	var mounts []mount
 	if json.Unmarshal([]byte(out), &mounts) != nil {
-		return
+		return ""
 	}
 	dir := filepath.Clean(a.s.VulhubDir)
 	var best *mount
@@ -60,10 +66,11 @@ func (a *app) checkMounts(ctx context.Context) {
 	}
 	switch {
 	case best == nil:
-		warn("%s is not a bind mount from the host: labs that mount files from Vulhub will fail. "+
-			"Mount it at the same path, e.g. -v %s:%s", dir, dir, dir)
+		return fmt.Sprintf("%s is not mounted from the host, so labs that mount files from Vulhub fail. "+
+			"Mount it at the same path: -v %s:%s", dir, dir, dir)
 	case filepath.Clean(best.Source) != filepath.Clean(best.Destination):
-		warn("%s is mounted from %s on the host: labs that mount files from Vulhub will fail. "+
-			"Mount it at the same path on both sides, e.g. -v %s:%s", best.Destination, best.Source, best.Source, best.Source)
+		return fmt.Sprintf("%s is mounted from %s on the host, so labs that mount files from Vulhub fail. "+
+			"Use the same path on both sides: -v %s:%s", best.Destination, best.Source, best.Source, best.Source)
 	}
+	return ""
 }

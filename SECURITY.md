@@ -17,6 +17,13 @@ runs on as a lab machine.
   whatever its network.
 - **No ports are published.** Labs are only reachable from inside a range
   network. Do not change that on an internet-facing host.
+- **Opening labs in the browser.** The lab port (5601) forwards to a lab
+  only for its owner, with a valid session. vuldeploy's own cookies are
+  removed before a request reaches the lab, and the API refuses requests
+  coming from lab pages. To use it, vuldeploy's container joins the range
+  network of a lab that is opened.
+- **First admin.** Until an account exists, the setup page creates an
+  admin, but only with the one-time code printed in the server log.
 
 ## Recommendations
 

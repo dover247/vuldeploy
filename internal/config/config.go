@@ -29,6 +29,7 @@ const (
 	DefaultShellImage = "nicolaka/netshoot"
 	DefaultJobs       = 4
 	DefaultListen     = "0.0.0.0:5600"
+	DefaultLabListen  = "0.0.0.0:5601"
 	// SubnetPool holds every range subnet; user ranges get a /24 from it.
 	SubnetPool = "10.250.0.0/16"
 )
@@ -75,6 +76,7 @@ type Settings struct {
 
 	// Web platform.
 	Listen          string
+	LabListen       string // lab proxy ("" = off)
 	PublicURL       string
 	UserMemory      string        // memory limit forced on users' containers
 	UserMaxLabs     int           // labs per user (0 = unlimited)
@@ -96,7 +98,7 @@ var keys = []key{
 	{"vulhub_dir", "str"}, {"vulhub_repo", "str"}, {"network", "str"}, {"subnet", "str"},
 	{"state_dir", "str"}, {"memory", "str"}, {"egress", "bool"},
 	{"jobs", "int"}, {"shell_image", "str"},
-	{"listen", "str"}, {"public_url", "str"}, {"user_memory", "str"},
+	{"listen", "str"}, {"lab_listen", "str"}, {"public_url", "str"}, {"user_memory", "str"},
 	{"user_max_labs", "int"}, {"lab_ttl", "dur"}, {"expiry_action", "str"},
 	{"user_risky_envs", "bool"}, {"min_free_memory_mb", "int"},
 }
@@ -162,7 +164,7 @@ func defaults(env map[string]string) map[string]any {
 		"network": DefaultNetwork,
 		"subnet":  DefaultSubnet, "state_dir": filepath.Join(state, Prog),
 		"memory": "", "egress": false, "jobs": int64(DefaultJobs),
-		"shell_image": DefaultShellImage, "listen": DefaultListen,
+		"shell_image": DefaultShellImage, "listen": DefaultListen, "lab_listen": DefaultLabListen,
 		"public_url": "", "user_memory": "2g", "user_max_labs": int64(3),
 		"lab_ttl": "8h", "expiry_action": "stop", "user_risky_envs": false,
 		"min_free_memory_mb": int64(1024),
@@ -296,6 +298,7 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	set(&s.Memory, "memory")
 	set(&s.ShellImage, "shell_image")
 	set(&s.Listen, "listen")
+	set(&s.LabListen, "lab_listen")
 	set(&s.PublicURL, "public_url")
 	set(&s.UserMemory, "user_memory")
 	set(&s.ExpiryAction, "expiry_action")
@@ -369,7 +372,7 @@ func (s *Settings) Values() map[string]string {
 		"network": s.Network, "subnet": s.Subnet,
 		"state_dir": s.StateDir, "memory": s.Memory,
 		"egress": strconv.FormatBool(s.Egress), "jobs": strconv.Itoa(s.Jobs),
-		"shell_image": s.ShellImage, "listen": s.Listen,
+		"shell_image": s.ShellImage, "listen": s.Listen, "lab_listen": s.LabListen,
 		"public_url": s.PublicURL, "user_memory": s.UserMemory,
 		"user_max_labs": strconv.Itoa(s.UserMaxLabs), "lab_ttl": ttl,
 		"expiry_action":      s.ExpiryAction,
@@ -406,6 +409,7 @@ const Template = `# vuldeploy configuration. Every key is optional; remove the l
 
 # Web platform ('vuldeploy serve').
 # listen = "0.0.0.0:5600"
+# lab_listen = "0.0.0.0:5601"   # opens labs in the browser; "" turns it off
 # public_url = "http://lab.example.net:5600"
 # user_memory = "2g"         # memory limit forced on users' containers
 # user_max_labs = 3          # labs per user, 0 = unlimited (admins: none)

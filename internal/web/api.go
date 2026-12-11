@@ -67,7 +67,7 @@ func (s *Server) apiRoutes(m *http.ServeMux) {
 // Account and overview -----------------------------------------------------
 
 func (s *Server) apiMe(w http.ResponseWriter, r *http.Request, u *store.User) {
-	writeJSON(w, 200, map[string]any{"user": u, "range": s.RangeOf(u), "quota": s.QuotaOf(u)})
+	writeJSON(w, 200, map[string]any{"user": u, "range": s.RangeOf(u), "quota": s.QuotaOf(u), "lab_port": s.labPort()})
 }
 
 func readLastUpdate(stateDir string) map[string]any {
@@ -239,12 +239,6 @@ func (s *Server) apiEnv(w http.ResponseWriter, r *http.Request, u *store.User) {
 		}
 		services = append(services, svc{n, image, ports})
 	}
-	var readmes []string
-	for _, name := range []string{"README.md", "README.zh-cn.md"} {
-		if _, err := os.Stat(filepath.Join(cat.Dir(env), name)); err == nil {
-			readmes = append(readmes, name)
-		}
-	}
 	progress, _ := s.DB.ProgressFor(u.ID)
 	p := progress[env.Path]
 	if p == nil {
@@ -257,7 +251,7 @@ func (s *Server) apiEnv(w http.ResponseWriter, r *http.Request, u *store.User) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"environment": env, "services": services, "warnings": warnings,
-		"readmes": readmes, "progress": p, "lab": deployed,
+		"readme": fileExists(filepath.Join(cat.Dir(env), "README.md")), "progress": p, "lab": deployed,
 		"allowed": len(warnings) == 0 || s.QuotaOf(u).Risky,
 	})
 }
@@ -276,7 +270,7 @@ func (s *Server) apiReadme(w http.ResponseWriter, r *http.Request, u *store.User
 			ips = l.ServiceIPs()
 		}
 	}
-	text, err := s.E.Readme(r.Context(), env, q.Get("zh") == "1", raw, ips)
+	text, err := s.E.Readme(r.Context(), env, raw, ips)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -1253,4 +1247,9 @@ func (s *Server) apiLogoutOthers(w http.ResponseWriter, r *http.Request, u *stor
 	}
 	s.audit(r, u, "logout-others", u.Username, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }

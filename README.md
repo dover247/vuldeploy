@@ -22,10 +22,11 @@ You need Linux with Docker and the Compose plugin.
 curl -fsSL https://raw.githubusercontent.com/dover247/vuldeploy/main/install.sh | sh
 ```
 
-This creates `./vuldeploy` and builds the image from this repository. On first
-start it clones Vulhub, then asks you for the admin password.
+This creates `./vuldeploy`, builds the image from this repository and clones
+Vulhub. At the end it prints a **setup code**.
 
-Open **http://localhost:5600** and log in as `admin`.
+Open **http://localhost:5600**, enter the setup code and choose the admin
+password.
 
 To reach it from other machines, run the installer with `--bind 0.0.0.0`,
 or set `BIND_ADDR=0.0.0.0` in `.env` later. `install.sh --help` lists the
@@ -45,10 +46,11 @@ Run these in the `vuldeploy` folder:
 | Add a user | Admin → Users, or `docker compose exec vuldeploy vuldeploy user add NAME` |
 | Reset a password | `docker compose exec vuldeploy vuldeploy user passwd NAME` |
 | Start labs after a reboot | Dashboard → Start, or `docker compose exec vuldeploy vuldeploy start --all` |
+| Something is wrong | `docker compose exec vuldeploy vuldeploy doctor` |
 
 vuldeploy restarts on its own after a reboot. Labs come back stopped.
 
-Settings such as the port and directories are in `.env`. Apply changes with
+Settings such as the ports and directories are in `.env`. Apply changes with
 `docker compose up -d`.
 
 ## Uninstall
@@ -76,8 +78,8 @@ cd .. && rm -rf vuldeploy && sudo rm -rf /opt/vuldeploy
 
 Press **Ctrl K** anywhere to jump to a page, lab or environment.
 
-**Reaching labs:** labs publish no ports. They are reachable only from inside
-their range network, by IP or name. To attack them:
+**Reaching labs:** click **Open** on a lab's card to use it in a new browser
+tab (through port 5601). For other tools, work from inside the range:
 
 - `vuldeploy shell` opens a toolbox container on the range.
 - `vuldeploy connect <container>` attaches your own container, such as Kali,
@@ -115,6 +117,7 @@ example `lab_ttl = "4h"` or `user_max_labs = 5`, then run
 - A few environments need a file you create first. Their walkthrough says
   which.
 - Some images exist for one CPU architecture only.
+- A browser shows one opened lab at a time: opening another switches it.
 - Privileged environments can escape to the host. Users can't deploy them
   unless an admin allows it.
 
