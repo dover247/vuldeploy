@@ -717,15 +717,12 @@ func (e *Engine) DeployedLab(ctx context.Context, r Range, env *catalog.Environm
 
 // Readme returns an environment's README, with range addresses unless raw.
 // ips (service to IP, from a deployed lab) replaces DNS aliases with IPs.
-func (e *Engine) Readme(ctx context.Context, env *catalog.Environment, zh, raw bool, ips map[string]string) (string, error) {
+func (e *Engine) Readme(ctx context.Context, env *catalog.Environment, raw bool, ips map[string]string) (string, error) {
 	cat, err := e.Catalog()
 	if err != nil {
 		return "", err
 	}
 	name := "README.md"
-	if zh {
-		name = "README.zh-cn.md"
-	}
 	data, err := os.ReadFile(filepath.Join(cat.Dir(env), name))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

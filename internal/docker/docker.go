@@ -166,8 +166,22 @@ func NetworkCreate(ctx context.Context, name, subnet string, internal bool, labe
 	return err
 }
 
-// NetworkRemove removes a network.
+// Self returns vuldeploy's own container (its hostname) when it runs in
+// one, else "".
+func Self() string {
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		return ""
+	}
+	h, _ := os.Hostname()
+	return h
+}
+
+// NetworkRemove removes a network, first detaching vuldeploy's own
+// container if the lab proxy joined it.
 func NetworkRemove(ctx context.Context, name string) error {
+	if self := Self(); self != "" {
+		_, _ = Run(ctx, nil, "network", "disconnect", "--force", name, self)
+	}
 	_, err := Run(ctx, nil, "network", "rm", name)
 	return err
 }

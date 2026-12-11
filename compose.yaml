@@ -1,7 +1,7 @@
 # vuldeploy: copy .env.example to .env, set DOCKER_GID, then
 #
 #   docker compose up -d
-#   docker compose exec vuldeploy vuldeploy user add admin --admin
+#   docker compose logs vuldeploy     # the setup code for the first admin
 #
 # or run ./install.sh, which does all of that. The image is built from the
 # GitHub repository (or from this checkout, see VULDEPLOY_SOURCE in .env);
@@ -25,9 +25,12 @@ services:
       - "${DOCKER_GID:?set DOCKER_GID in .env: getent group docker | cut -d: -f3}"
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${PORT:-5600}:5600"
+      # Labs open in the browser on this port.
+      - "${BIND_ADDR:-127.0.0.1}:${LAB_PORT:-5601}:${LAB_PORT:-5601}"
     environment:
       VULDEPLOY_VULHUB_DIR: ${VULHUB_DIR:?set VULHUB_DIR in .env to an absolute path}
       VULDEPLOY_PUBLIC_URL: ${PUBLIC_URL:-}
+      VULDEPLOY_LAB_LISTEN: 0.0.0.0:${LAB_PORT:-5601}
       TZ: ${TZ:-UTC}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

@@ -21,6 +21,7 @@ type env struct {
 	t   *testing.T
 	srv *httptest.Server
 	db  *store.Store
+	s   *Server
 }
 
 func setup(t *testing.T, users bool) *env {
@@ -40,9 +41,10 @@ func setup(t *testing.T, users bool) *env {
 		_, _ = db.CreateUser("boss", "adminpass1", store.RoleAdmin, false)
 		_, _ = db.CreateUser("amy", "userpass1", store.RoleUser, false)
 	}
-	srv := httptest.NewServer(New(s, lab.New(s), db).Handler())
+	ws := New(s, lab.New(s), db)
+	srv := httptest.NewServer(ws.Handler())
 	t.Cleanup(srv.Close)
-	return &env{t, srv, db}
+	return &env{t, srv, db, ws}
 }
 
 func (e *env) client() *http.Client {

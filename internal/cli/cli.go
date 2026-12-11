@@ -248,7 +248,7 @@ No ports are published on the host; labs are reached from the range.
 	add("practice", a.cmdRandom(), a.cmdReveal())
 	add("access", a.cmdShell(), a.cmdExec(), a.cmdLogs(), a.cmdConnect(), a.cmdDisconnect())
 	add("platform", a.cmdServe(), a.cmdUser(), a.cmdAudit())
-	add("maint", a.cmdPull(), a.cmdPrune(), a.cmdConfig())
+	add("maint", a.cmdDoctor(), a.cmdPull(), a.cmdPrune(), a.cmdConfig())
 	root.SetHelpCommandGroupID("maint")
 	root.SetCompletionCommandGroupID("maint")
 	return root
@@ -530,7 +530,7 @@ func orDash(s string) string {
 }
 
 func (a *app) cmdReadme() *cobra.Command {
-	var zh, raw bool
+	var raw bool
 	c := &cobra.Command{
 		Use: "readme ENV", Short: "Show an environment's walkthrough, with range addresses",
 		Long: "Show an environment's README. Addresses such as http://your-ip:8080 are\n" +
@@ -552,7 +552,7 @@ func (a *app) cmdReadme() *cobra.Command {
 					ips = l.ServiceIPs()
 				}
 			}
-			text, err := a.e.Readme(cmd.Context(), env, zh, raw, ips)
+			text, err := a.e.Readme(cmd.Context(), env, raw, ips)
 			if err != nil {
 				return err
 			}
@@ -567,7 +567,6 @@ func (a *app) cmdReadme() *cobra.Command {
 			return err
 		},
 	}
-	c.Flags().BoolVar(&zh, "zh", false, "show the Chinese README")
 	c.Flags().BoolVar(&raw, "raw", false, "do not rewrite addresses")
 	return c
 }
@@ -1883,8 +1882,11 @@ Create the first admin with 'vuldeploy user add NAME --admin'.`,
 				url = "http://" + strings.Replace(listen, "0.0.0.0", "localhost", 1) + "/"
 			}
 			a.info("vuldeploy %s web platform on %s (open %s)", Version, listen, url)
-			if n, _ := db.CountUsers(); n == 0 {
-				warn("no users yet: create an admin with 'vuldeploy user add NAME --admin'")
+			if code := srv.SetupCode(); code != "" {
+				a.info("no accounts yet: open the web page and create the admin with setup code %s", code)
+			}
+			if a.s.LabListen != "" {
+				a.info("labs open in the browser through %s", a.s.LabListen)
 			}
 			return srv.Run(ctx, listen)
 		},
