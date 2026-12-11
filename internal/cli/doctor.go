@@ -29,7 +29,7 @@ func (a *app) cmdDoctor() *cobra.Command {
 			}
 
 			if v, err := docker.Run(ctx, nil, "version", "--format", "{{.Server.Version}}"); err != nil {
-				report("FAIL", "Docker: cannot reach the daemon", "give vuldeploy access to /var/run/docker.sock (in .env, DOCKER_GID must be the socket's group)")
+				report("FAIL", "Docker: cannot reach the daemon", "mount /var/run/docker.sock into the container (see compose.yaml)")
 			} else {
 				report("ok", "Docker "+strings.TrimSpace(v), "")
 			}
