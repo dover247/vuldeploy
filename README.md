@@ -16,7 +16,7 @@ Admins manage users and quotas.
 
 ## Install
 
-You need a Linux x86-64 machine with Docker and the Compose plugin.
+On a Linux x86-64 machine with Docker:
 
 ```bash
 mkdir vuldeploy && cd vuldeploy
@@ -24,35 +24,12 @@ curl -fsSLO https://raw.githubusercontent.com/dover247/vuldeploy/main/compose.ya
 docker compose up -d
 ```
 
-The first start clones Vulhub, which takes up to a minute. Then get the
-one-time setup code (no output yet means it is still cloning):
+Open **http://localhost:5600** and follow the setup page (the first start
+takes a minute to download Vulhub).
 
-```bash
-docker compose logs | grep 'setup code'
-```
-
-Open **http://localhost:5600**, enter the setup code and choose the admin
-password.
-
-**On a remote machine**, it listens on 127.0.0.1 only. Either use an SSH
-tunnel from your computer:
-
-```bash
-ssh -L 5600:127.0.0.1:5600 -L 5601:127.0.0.1:5601 you@server
-```
-
-or open it to your network: put `BIND_ADDR=0.0.0.0` in a `.env` file next to
-`compose.yaml`, then run `docker compose up -d`. The other settings (ports,
-Vulhub folder) are listed at the top of `compose.yaml`.
-
-## Update
-
-```bash
-docker compose pull && docker compose up -d
-```
-
-Users, progress and settings in `data/` are kept. To stay on a release,
-change `latest` in `compose.yaml` to a version such as `1.2`.
+On a remote server, connect with
+`ssh -L 5600:localhost:5600 -L 5601:localhost:5601 you@server`, or put
+`BIND_ADDR=0.0.0.0` in a `.env` file to open it to your network.
 
 ## Manage
 
@@ -63,6 +40,7 @@ Run these in the `vuldeploy` folder:
 | Start | `docker compose up -d` |
 | Stop | `docker compose stop` |
 | Logs | `docker compose logs -f` |
+| Update vuldeploy | `docker compose pull && docker compose up -d` |
 | Update Vulhub | Admin → System → Update, or `docker compose exec vuldeploy vuldeploy update` |
 | Add a user | Admin → Users, or `docker compose exec vuldeploy vuldeploy user add NAME` |
 | Reset a password | `docker compose exec vuldeploy vuldeploy user passwd NAME` |
@@ -70,6 +48,7 @@ Run these in the `vuldeploy` folder:
 | Something is wrong | `docker compose exec vuldeploy vuldeploy doctor` |
 
 vuldeploy restarts on its own after a reboot. Labs come back stopped.
+Updates keep your users, progress and settings.
 
 ## Uninstall
 

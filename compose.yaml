@@ -1,10 +1,7 @@
 # vuldeploy: https://github.com/dover247/vuldeploy
 #
-#   docker compose up -d                          # start
+#   docker compose up -d                          # start, then open http://localhost:5600
 #   docker compose pull && docker compose up -d   # update
-#   docker compose logs | grep 'setup code'       # code for the first admin
-#                                                 # (after the first start
-#                                                 # clones Vulhub, up to a minute)
 #
 # Settings (optional) go in a .env file next to this one:
 #   BIND_ADDR=0.0.0.0     listen on every address (default 127.0.0.1: local only)
