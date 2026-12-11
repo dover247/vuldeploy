@@ -18,4 +18,5 @@ docker build -t thescriptkid22/vuldeploy . # then docker compose up -d runs your
 - New settings go in `internal/config` (key list, defaults and template).
 - Never commit `.env`, `data/` or a Vulhub checkout.
 
-Releases: push a `v*` tag. The Release workflow pushes the image to Docker Hub.
+Releases: push a `v*` tag. The Release workflow pushes the image to Docker Hub
+(it needs the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`).
