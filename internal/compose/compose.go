@@ -362,3 +362,25 @@ func BuildRangeConfig(cfg Config, envPath string, o Options) (Config, error) {
 	}
 	return out, nil
 }
+
+// MapBindSources rewrites the host side of bind mounts, and of configs and
+// secrets read from files, with hostPath. 'docker compose config' gives
+// them as absolute paths as vuldeploy sees them; the daemon that starts
+// the lab needs them as the host sees them.
+func MapBindSources(cfg Config, hostPath func(string) string) {
+	for _, svc := range services(cfg) {
+		for _, v := range list(svc["volumes"]) {
+			if m, ok := v.(map[string]any); ok && str(m["type"]) == "bind" && str(m["source"]) != "" {
+				m["source"] = hostPath(str(m["source"]))
+			}
+		}
+	}
+	for _, key := range []string{"configs", "secrets"} {
+		top, _ := cfg[key].(map[string]any)
+		for _, def := range top {
+			if m, ok := def.(map[string]any); ok && str(m["file"]) != "" {
+				m["file"] = hostPath(str(m["file"]))
+			}
+		}
+	}
+}

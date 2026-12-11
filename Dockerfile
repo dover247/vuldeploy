@@ -27,11 +27,16 @@ COPY --from=build /out/vuldeploy /usr/local/bin/vuldeploy
 RUN vuldeploy completion bash > /usr/share/bash-completion/completions/vuldeploy \
     && printf '%s\n' '. /usr/share/bash-completion/bash_completion' > /root/.bashrc
 
+# Everything lives in /data: users, progress, settings and the Vulhub
+# checkout (cloned on the first start). Labs' bind mounts into it are
+# translated to the volume's path on the host.
 ENV VULDEPLOY_STATE_DIR=/data \
-    VULDEPLOY_CONFIG=/data/config.toml
+    VULDEPLOY_CONFIG=/data/config.toml \
+    VULDEPLOY_VULHUB_DIR=/data/vulhub
+VOLUME /data
 WORKDIR /root
-EXPOSE 5600
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=3 \
+EXPOSE 5600 5601
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5600/healthz"]
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["vuldeploy", "serve"]

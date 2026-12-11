@@ -2,11 +2,8 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/dover247/vuldeploy/internal/docker"
 	"github.com/dover247/vuldeploy/internal/vulhub"
@@ -20,19 +17,10 @@ func (a *app) ensureVulhub(ctx context.Context) error {
 		return nil
 	}
 	a.info("no Vulhub checkout in %s: cloning %s (this takes a minute)", dir, a.s.VulhubRepo)
-	if err := vulhub.Clone(ctx, a.s.VulhubRepo, dir); err != nil {
-		return err
-	}
-	if cat, err := a.catalog(); err == nil {
-		a.info("%d environments available", len(cat.Environments))
-	}
-	return nil
+	return vulhub.Clone(ctx, a.s.VulhubRepo, dir)
 }
 
-type mount struct{ Source, Destination string }
-
-// checkMounts warns when the Vulhub checkout is mounted at another path
-// than on the host.
+// checkMounts warns when labs could not use the Vulhub checkout.
 func (a *app) checkMounts(ctx context.Context) {
 	if msg := a.mountProblem(ctx); msg != "" {
 		warn("%s", msg)
@@ -40,37 +28,12 @@ func (a *app) checkMounts(ctx context.Context) {
 }
 
 // mountProblem explains why labs cannot use the Vulhub checkout, or is "".
-// Labs are started by the host's Docker daemon, which resolves their bind
-// mounts on the host, so in a container the checkout must be mounted at
-// the same path inside and outside.
+// Labs are started by the host's Docker daemon, so in a container the
+// checkout must be on a volume or bind mount the host can see.
 func (a *app) mountProblem(ctx context.Context) string {
-	self := docker.Self()
-	if self == "" {
-		return ""
-	}
-	out, err := docker.Run(ctx, nil, "inspect", "--format", "{{json .Mounts}}", self)
-	if err != nil {
-		return "" // a custom hostname: nothing to check against
-	}
-	var mounts []mount
-	if json.Unmarshal([]byte(out), &mounts) != nil {
-		return ""
-	}
-	dir := filepath.Clean(a.s.VulhubDir)
-	var best *mount
-	for i, m := range mounts {
-		d := filepath.Clean(m.Destination)
-		if (dir == d || strings.HasPrefix(dir, d+"/")) && (best == nil || len(d) > len(best.Destination)) {
-			best = &mounts[i]
-		}
-	}
-	switch {
-	case best == nil:
-		return fmt.Sprintf("%s is not mounted from the host, so labs that mount files from Vulhub fail. "+
-			"Mount it at the same path: -v %s:%s", dir, dir, dir)
-	case filepath.Clean(best.Source) != filepath.Clean(best.Destination):
-		return fmt.Sprintf("%s is mounted from %s on the host, so labs that mount files from Vulhub fail. "+
-			"Use the same path on both sides: -v %s:%s", best.Destination, best.Source, best.Source, best.Source)
+	if _, ok := docker.HostPath(docker.SelfMounts(ctx), a.s.VulhubDir); !ok {
+		return fmt.Sprintf("%s is not on a volume, so labs that mount files from Vulhub fail. "+
+			"Run the container with a volume on /data: -v vuldeploy:/data", a.s.VulhubDir)
 	}
 	return ""
 }

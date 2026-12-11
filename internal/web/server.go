@@ -65,12 +65,13 @@ type Server struct {
 	Jobs *jobs.Runner
 	Log  *log.Logger
 
-	mu       sync.Mutex
-	failures map[string][]time.Time
-	joined   map[string]bool // range networks the lab proxy joined
-	secret   []byte          // signs lab cookies
-	setup    string          // one-time code to create the first admin
-	mux      *http.ServeMux
+	mu         sync.Mutex
+	failures   map[string][]time.Time
+	joined     map[string]bool // range networks the lab proxy joined
+	secret     []byte          // signs lab cookies
+	setupUntil time.Time       // the first admin can be created until then
+	setupMu    sync.Mutex      // serializes creating the first admin
+	mux        *http.ServeMux
 }
 
 // New builds a server.
@@ -79,7 +80,7 @@ func New(s *config.Settings, e *lab.Engine, db *store.Store) *Server {
 		Log: log.New(os.Stderr, "", log.LstdFlags), failures: map[string][]time.Time{},
 		joined: map[string]bool{}, secret: randomBytes(32)}
 	if n, err := db.CountUsers(); err == nil && n == 0 {
-		srv.setup = setupCode()
+		srv.setupUntil = time.Now().Add(SetupWindow)
 	}
 	srv.routes()
 	return srv
@@ -325,12 +326,9 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		mode = "login"
 		if n, err := s.DB.CountUsers(); err == nil && n == 0 {
 			mode = "setup"
-			s.mu.Lock()
-			if s.setup == "" { // every account was deleted since the start
-				s.setup = setupCode()
-				s.Log.Printf("no accounts: create the first admin on the web page with setup code %s", s.setup)
+			if !s.SetupOpen() {
+				mode = "closed"
 			}
-			s.mu.Unlock()
 		}
 	}
 	s.serveStatic(w, "index.html", mode)

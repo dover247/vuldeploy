@@ -1344,7 +1344,6 @@ async function boot() {
     const q = new URLSearchParams(location.search);
     $("#login-failed").hidden = q.get("login") !== "failed";
     $("#login-locked").hidden = q.get("login") !== "locked";
-    $("#setup-code").hidden = q.get("setup") !== "code";
     $("#setup-invalid").hidden = q.get("setup") !== "invalid";
     if (q.has("login") || q.has("setup")) history.replaceState(null, "", "/");
     return;

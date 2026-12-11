@@ -1857,8 +1857,8 @@ func (a *app) cmdServe() *cobra.Command {
 with progress tracking, practice labs, quotas and expiry; admins manage users,
 see every range, update Vulhub and read the audit log.
 
-Clones Vulhub into vulhub_dir first if it is missing or empty.
-Create the first admin with 'vuldeploy user add NAME --admin'.`,
+Clones Vulhub into vulhub_dir in the background if it is missing or empty.
+Create the first admin on the web page, or with 'vuldeploy user add NAME --admin'.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if listen == "" {
 				listen = a.s.Listen
@@ -1867,23 +1867,33 @@ Create the first admin with 'vuldeploy user add NAME --admin'.`,
 			if err != nil {
 				return err
 			}
-			if err := a.ensureVulhub(cmd.Context()); err != nil {
-				return err
-			}
-			a.checkMounts(cmd.Context())
-			if _, err := a.catalog(); err != nil {
+			ctx := cmd.Context()
+			a.checkMounts(ctx)
+			// On the first start Vulhub is cloned while the web page is
+			// already up: the catalog answers "still downloading" until then.
+			if entries, err := os.ReadDir(a.s.VulhubDir); err != nil || len(entries) == 0 {
+				a.e.Preparing.Store(true)
+				go func() {
+					err := a.ensureVulhub(ctx)
+					a.e.Preparing.Store(false)
+					if err != nil {
+						warn("cloning Vulhub failed: %v (restart vuldeploy to retry)", err)
+					} else if cat, err := a.catalog(); err == nil {
+						a.info("%d environments available", len(cat.Environments))
+					}
+				}()
+			} else if _, err := a.catalog(); err != nil {
 				return err
 			}
 			web.Version = Version
 			srv := web.New(a.s, a.e, db)
-			ctx := cmd.Context()
 			url := a.s.PublicURL
 			if url == "" {
 				url = "http://" + strings.Replace(listen, "0.0.0.0", "localhost", 1) + "/"
 			}
 			a.info("vuldeploy %s web platform on %s (open %s)", Version, listen, url)
-			if code := srv.SetupCode(); code != "" {
-				a.info("no accounts yet: open the web page and create the admin with setup code %s", code)
+			if srv.SetupOpen() {
+				a.info("no accounts yet: open %s within %d minutes to create the admin", url, int(web.SetupWindow.Minutes()))
 			}
 			if a.s.LabListen != "" {
 				a.info("labs open in the browser through %s", a.s.LabListen)
