@@ -1,7 +1,7 @@
 name: Release
 
 # On a v* tag: test, then push the image to Docker Hub as
-# dover247/vuldeploy:1.2.3, :1.2 and :latest (linux/amd64 and arm64).
+# thescriptkid22/vuldeploy:1.2.3, :1.2 and :latest (linux/amd64 and arm64).
 # Needs the repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN.
 
 on:
@@ -29,7 +29,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: dover247/vuldeploy
+          images: thescriptkid22/vuldeploy
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}

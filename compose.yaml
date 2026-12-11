@@ -17,7 +17,7 @@
 # host. Plain users are confined to their own range and quotas.
 services:
   vuldeploy:
-    image: dover247/vuldeploy:latest
+    image: thescriptkid22/vuldeploy:latest
     restart: unless-stopped
     init: false              # the image runs tini itself
     ports:
