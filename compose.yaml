@@ -1,41 +1,34 @@
-# vuldeploy: copy .env.example to .env, set DOCKER_GID, then
+# vuldeploy. In this folder (a clone of the repository):
 #
-#   docker compose up -d
-#   docker compose logs vuldeploy     # the setup code for the first admin
+#   docker compose up -d --build              # install, or apply an update
+#   git pull && docker compose up -d --build  # update
+#   docker compose logs | grep 'setup code'   # code for the first admin
 #
-# or run ./install.sh, which does all of that. The image is built from the
-# GitHub repository (or from this checkout, see VULDEPLOY_SOURCE in .env);
-# nothing is pulled from a registry but the base images.
+# Every setting has a default; override them in .env (see .env.example).
 #
 # WARNING: the container controls Docker on this host through its socket.
 # Web admins, and anyone who can exec into the container, have root on the
 # host. Plain users are confined to their own range and quotas.
 services:
   vuldeploy:
-    image: vuldeploy:local
-    build:
-      context: ${VULDEPLOY_SOURCE:-https://github.com/dover247/vuldeploy.git#main}
-      args:
-        VERSION: ${VULDEPLOY_VERSION:-main}
-    pull_policy: build       # never look for the image in a registry
+    build: .
     restart: unless-stopped
     init: false              # the image runs tini itself
-    user: "${PUID:-1000}:${PGID:-1000}"
-    group_add:
-      - "${DOCKER_GID:?set DOCKER_GID in .env: getent group docker | cut -d: -f3}"
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${PORT:-5600}:5600"
       # Labs open in the browser on this port.
       - "${BIND_ADDR:-127.0.0.1}:${LAB_PORT:-5601}:${LAB_PORT:-5601}"
     environment:
-      VULDEPLOY_VULHUB_DIR: ${VULHUB_DIR:?set VULHUB_DIR in .env to an absolute path}
+      VULDEPLOY_VULHUB_DIR: ${VULHUB_DIR:-/opt/vuldeploy/vulhub}
       VULDEPLOY_PUBLIC_URL: ${PUBLIC_URL:-}
       VULDEPLOY_LAB_LISTEN: 0.0.0.0:${LAB_PORT:-5601}
       TZ: ${TZ:-UTC}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Same path inside and outside: labs are started by the host's Docker
-      # daemon, which resolves their bind mounts on the host.
-      - ${VULHUB_DIR}:${VULHUB_DIR}
-      - ${DATA_DIR:-./data}:/data
+      # daemon, which resolves their bind mounts on the host. Cloned on the
+      # first start.
+      - ${VULHUB_DIR:-/opt/vuldeploy/vulhub}:${VULHUB_DIR:-/opt/vuldeploy/vulhub}
+      # Users, progress, audit log, settings (data/config.toml).
+      - ./data:/data
     stop_grace_period: 30s   # lets running jobs wind down

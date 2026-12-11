@@ -11,7 +11,7 @@ builds:
 
 archives:
   - formats: [tar.gz]
-    files: [README.md, LICENSE, compose.yaml, .env.example, install.sh]
+    files: [README.md, LICENSE]
 
 checksum:
   name_template: checksums.txt
@@ -23,5 +23,4 @@ changelog:
 
 release:
   footer: |
-    Docker: set `VULDEPLOY_SOURCE=https://github.com/dover247/vuldeploy.git#{{ .Tag }}` and
-    `VULDEPLOY_VERSION={{ .Tag }}` in `.env`, then `docker compose build && docker compose up -d`.
+    Docker: in your vuldeploy folder, `git fetch --tags && git checkout {{ .Tag }} && docker compose up -d --build`.

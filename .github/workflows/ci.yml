@@ -36,4 +36,4 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: compose file is valid
-        run: DOCKER_GID=999 VULHUB_DIR=/opt/vulhub docker compose config -q
+        run: docker compose config -q   # must work with no .env

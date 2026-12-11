@@ -14,23 +14,35 @@ Admins manage users and quotas.
 >
 > vuldeploy is an independent project, not affiliated with Vulhub.
 
-## Install
+## Install and update
 
-You need Linux with Docker and the Compose plugin.
+You need Linux with Docker, the Compose plugin and git. One command installs
+vuldeploy, and running it again updates it:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dover247/vuldeploy/main/install.sh | sh
 ```
 
-This creates `./vuldeploy`, builds the image from this repository and clones
-Vulhub. At the end it prints a **setup code**.
+It clones this repository into `~/vuldeploy` and starts it with
+`docker compose up -d --build`. The first start clones Vulhub. At the end it
+prints a **setup code**.
 
 Open **http://localhost:5600**, enter the setup code and choose the admin
 password.
 
-To reach it from other machines, run the installer with `--bind 0.0.0.0`,
-or set `BIND_ADDR=0.0.0.0` in `.env` later. `install.sh --help` lists the
-other options.
+To reach it from other machines, add `--bind 0.0.0.0`:
+`curl -fsSL ... | sh -s -- --bind 0.0.0.0`.
+
+Or do the same by hand:
+
+```bash
+git clone https://github.com/dover247/vuldeploy && cd vuldeploy
+docker compose up -d --build                # install
+git pull && docker compose up -d --build    # update
+docker compose logs | grep 'setup code'     # the first admin's setup code
+```
+
+Your users, progress and settings in `data/` are kept across updates.
 
 ## Manage
 
@@ -41,7 +53,6 @@ Run these in the `vuldeploy` folder:
 | Start | `docker compose up -d` |
 | Stop | `docker compose stop` |
 | Logs | `docker compose logs -f` |
-| Update vuldeploy | `docker compose build && docker compose up -d` |
 | Update Vulhub | Admin → System → Update, or `docker compose exec vuldeploy vuldeploy update` |
 | Add a user | Admin → Users, or `docker compose exec vuldeploy vuldeploy user add NAME` |
 | Reset a password | `docker compose exec vuldeploy vuldeploy user passwd NAME` |
@@ -50,18 +61,17 @@ Run these in the `vuldeploy` folder:
 
 vuldeploy restarts on its own after a reboot. Labs come back stopped.
 
-Settings such as the ports and directories are in `.env`. Apply changes with
-`docker compose up -d`.
+The address, ports and Vulhub folder can be changed in `.env` (see
+`.env.example`). Apply changes with `docker compose up -d`.
 
 ## Uninstall
 
 ```bash
-cd vuldeploy
-docker compose down
+cd ~/vuldeploy
+docker compose down --rmi local
 docker ps -aq --filter label=vuldeploy.env | xargs -r docker rm -f -v
 docker network ls --format '{{.Name}}' | grep -E '^(vuldeploy$|vdu?-)' | xargs -r docker network rm
-docker image rm vuldeploy:local
-cd .. && rm -rf vuldeploy && sudo rm -rf /opt/vuldeploy
+cd .. && sudo rm -rf vuldeploy /opt/vuldeploy
 ```
 
 ## Using it
