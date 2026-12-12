@@ -191,10 +191,21 @@ function stat(ic, label, value, sub, frac = null, tone = "") {
     h("div", { class: "stat-value" }, value), sub ? h("div", { class: "stat-sub" }, sub) : null,
     frac != null ? meter(frac) : null);
 }
-function table(headers, rows, emptyText = "Nothing here yet.") {
+// A header is its content, or { th: content, cls } to class the column's header.
+function table(headers, rows, emptyText = "Nothing here yet.", cls = "") {
   if (!rows.length) return empty("layers", emptyText);
-  return h("div", { class: "table-wrap" }, h("table", { class: "grid" },
-    h("thead", {}, h("tr", {}, headers.map(x => h("th", {}, x)))), h("tbody", {}, rows)));
+  const th = x => x && x.th !== undefined ? h("th", { class: x.cls }, x.th) : h("th", {}, x);
+  // On phones a table becomes one card per row; each cell is labelled with its column's name.
+  const labels = headers.map(x => typeof x === "string" ? x : typeof x?.th === "string" ? x.th : "");
+  for (const tr of rows) [...tr.children].forEach((td, i) => { if (labels[i]) td.dataset.label = labels[i]; });
+  return h("div", { class: "table-wrap" }, h("table", { class: ("grid " + (cls || "stacked")).trim() },
+    h("thead", {}, h("tr", {}, headers.map(th))), h("tbody", {}, rows)));
+}
+// The sidebar is a drawer on narrow screens.
+function setNav(open) {
+  document.body.classList.toggle("nav-open", open);
+  $("#scrim").hidden = !open;
+  $("#menu-btn").setAttribute("aria-expanded", open);
 }
 function empty(ic, title, text = null, ...actions) {
   return h("div", { class: "empty" }, h("div", { class: "empty-icon" }, icon(ic)), h("strong", {}, title),
@@ -442,8 +453,7 @@ async function route() {
   if (!views[name] || (ADMIN_VIEWS.includes(name) && !isAdmin())) name = "dashboard";
   const changed = state.view !== name;
   state.view = name;
-  document.body.classList.remove("nav-open");
-  $("#scrim").hidden = true;
+  setNav(false);
   for (const a of $$("[data-view]")) a.classList.toggle("active", a.dataset.view === name);
   setTitle(TITLES[name]);
   if (changed) { setView(skeleton()); scrollTo(0, 0); }
@@ -700,10 +710,10 @@ async function loadResources(el, all) {
   const pct = s => parseFloat(String(s).replace("%", "")) || 0;
   const rows = d.containers.map(c => h("tr", {},
     all ? h("td", {}, h("span", { class: "owner" }, avatar(c.owner || "admin"), c.owner || "admin")) : null,
-    h("td", {}, h("strong", {}, c.alias)), h("td", { class: "mono small" }, c.service),
+    h("td", {}, h("strong", {}, c.alias)), h("td", { class: "mono small hide-sm" }, c.service),
     h("td", { class: "tight" }, c.cpu), h("td", { class: "tight" }, c.memory),
-    h("td", { style: "min-width:140px" }, h("div", { class: "row" }, h("span", { class: "small", style: "width:52px" }, c.mem_perc), h("div", { style: "flex:1" }, meter(pct(c.mem_perc) / 100))))));
-  put(el, table([...(all ? ["Owner"] : []), "Lab", "Service", "CPU", "Memory", "Mem %"], rows, "No running containers."));
+    h("td", { class: "hide-sm", style: "min-width:140px" }, h("div", { class: "row" }, h("span", { class: "small", style: "width:52px" }, c.mem_perc), h("div", { style: "flex:1" }, meter(pct(c.mem_perc) / 100))))));
+  put(el, table([...(all ? ["Owner"] : []), "Lab", { th: "Service", cls: "hide-sm" }, "CPU", "Memory", { th: "Mem %", cls: "hide-sm" }], rows, "No running containers."));
 }
 
 // Catalog ---------------------------------------------------------------------------
@@ -781,7 +791,7 @@ function renderCatalog() {
         h("td", {}, h("div", { class: "row" }, h("span", { class: "env-title" }, e.path), e.new ? pill("new") : null),
           h("div", { class: "env-name", title: e.name }, e.name)),
         h("td", { class: "hide-sm" }, h("div", { class: "chips" }, cveChips(e.cves).slice(0, 2), (e.cves || []).length > 2 ? h("span", { class: "tag" }, `+${e.cves.length - 2}`) : null)),
-        h("td", { class: "hide-sm" }, h("div", { class: "chips nowrap" }, tagChips(e.tags, 2))),
+        h("td", { class: "hide-sm hide-md" }, h("div", { class: "chips nowrap" }, tagChips(e.tags, 2))),
         h("td", { class: "tight" }, h("div", { class: "row" }, e.deployed ? pill("deployed", "running") : null, e.solved ? pill("solved") : null,
           e.has_notes ? h("span", { title: "Has notes", class: "faint" }, icon("note")) : null)),
         h("td", { class: "actions tight" }, e.deployed
@@ -790,7 +800,7 @@ function renderCatalog() {
       return tr;
     });
     put(list, 
-      rows.length ? table([all, "ID", "", "Environment", h("span", { class: "hide-sm" }, "CVE"), h("span", { class: "hide-sm" }, "Tags"), "", ""], rows)
+      rows.length ? table([all, "ID", "", "Environment", { th: "CVE", cls: "hide-sm" }, { th: "Tags", cls: "hide-sm hide-md" }, "", ""], rows, undefined, "catalog-table")
         : empty("search", "No environment matches", "Try fewer words, another category or the All filter.",
           btn("Clear filters", () => { Object.assign(cs, { text: "", tag: "", filter: "", page: 0 }); renderCatalog(); }, { ic: "x" })),
       pages > 1 ? h("div", { class: "pager" },
@@ -1389,8 +1399,8 @@ async function boot() {
     try { localStorage.setItem("vd-theme", t); } catch { /* ignore */ }
     applyTheme(t);
   };
-  $("#menu-btn").onclick = () => { document.body.classList.toggle("nav-open"); $("#scrim").hidden = !document.body.classList.contains("nav-open"); };
-  $("#scrim").onclick = () => { document.body.classList.remove("nav-open"); $("#scrim").hidden = true; };
+  $("#menu-btn").onclick = () => setNav(!document.body.classList.contains("nav-open"));
+  $("#scrim").onclick = () => setNav(false);
   $("#palette-btn").onclick = openPalette;
   addEventListener("scroll", () => $("#topbar").classList.toggle("scrolled", scrollY > 4), { passive: true });
 
@@ -1409,6 +1419,7 @@ async function boot() {
   });
   document.addEventListener("keydown", ev => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+    if (ev.key === "Escape" && document.body.classList.contains("nav-open")) { setNav(false); $("#menu-btn").focus(); return; }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); if (!$("#palette").open) openPalette(); return; }
     if (ev.key === "/" && !typing && !dialogs.length) {
       ev.preventDefault();
