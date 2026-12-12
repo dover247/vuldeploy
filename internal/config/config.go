@@ -26,7 +26,6 @@ const (
 	DefaultVulhubRepo = "https://github.com/vulhub/vulhub.git"
 	DefaultNetwork    = "vuldeploy"
 	DefaultSubnet     = "10.250.0.0/20"
-	DefaultShellImage = "nicolaka/netshoot"
 	DefaultJobs       = 4
 	DefaultListen     = "0.0.0.0:5600"
 	DefaultLabListen  = "0.0.0.0:5601"
@@ -72,7 +71,6 @@ type Settings struct {
 	Memory     string
 	Egress     bool
 	Jobs       int
-	ShellImage string
 
 	// Web platform.
 	Listen          string
@@ -97,7 +95,7 @@ type key struct {
 var keys = []key{
 	{"vulhub_dir", "str"}, {"vulhub_repo", "str"}, {"network", "str"}, {"subnet", "str"},
 	{"state_dir", "str"}, {"memory", "str"}, {"egress", "bool"},
-	{"jobs", "int"}, {"shell_image", "str"},
+	{"jobs", "int"},
 	{"listen", "str"}, {"lab_listen", "str"}, {"public_url", "str"}, {"user_memory", "str"},
 	{"user_max_labs", "int"}, {"lab_ttl", "dur"}, {"expiry_action", "str"},
 	{"user_risky_envs", "bool"}, {"min_free_memory_mb", "int"},
@@ -164,7 +162,7 @@ func defaults(env map[string]string) map[string]any {
 		"network": DefaultNetwork,
 		"subnet":  DefaultSubnet, "state_dir": filepath.Join(state, Prog),
 		"memory": "", "egress": false, "jobs": int64(DefaultJobs),
-		"shell_image": DefaultShellImage, "listen": DefaultListen, "lab_listen": DefaultLabListen,
+		"listen": DefaultListen, "lab_listen": DefaultLabListen,
 		"public_url": "", "user_memory": "2g", "user_max_labs": int64(3),
 		"lab_ttl": "8h", "expiry_action": "stop", "user_risky_envs": false,
 		"min_free_memory_mb": int64(1024),
@@ -296,7 +294,6 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	set(&s.Subnet, "subnet")
 	set(&s.StateDir, "state_dir")
 	set(&s.Memory, "memory")
-	set(&s.ShellImage, "shell_image")
 	set(&s.Listen, "listen")
 	set(&s.LabListen, "lab_listen")
 	set(&s.PublicURL, "public_url")
@@ -372,7 +369,7 @@ func (s *Settings) Values() map[string]string {
 		"network": s.Network, "subnet": s.Subnet,
 		"state_dir": s.StateDir, "memory": s.Memory,
 		"egress": strconv.FormatBool(s.Egress), "jobs": strconv.Itoa(s.Jobs),
-		"shell_image": s.ShellImage, "listen": s.Listen, "lab_listen": s.LabListen,
+		"listen": s.Listen, "lab_listen": s.LabListen,
 		"public_url": s.PublicURL, "user_memory": s.UserMemory,
 		"user_max_labs": strconv.Itoa(s.UserMaxLabs), "lab_ttl": ttl,
 		"expiry_action":      s.ExpiryAction,
@@ -403,9 +400,6 @@ const Template = `# vuldeploy configuration. Every key is optional; remove the l
 # memory = "2g"        # memory limit per container ("" = none)
 # egress = false       # let labs reach the internet
 # jobs = 4             # environments deployed in parallel
-
-# Image for 'vuldeploy shell'.
-# shell_image = "nicolaka/netshoot"
 
 # Web platform ('vuldeploy serve').
 # listen = "0.0.0.0:5600"

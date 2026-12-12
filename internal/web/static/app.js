@@ -427,10 +427,10 @@ function addCodeCopy(root) {
 
 const views = {
   dashboard: viewDashboard, catalog: viewCatalog, practice: viewPractice, progress: viewProgress,
-  jobs: viewJobs, account: viewAccount, users: viewUsers, ranges: viewRanges, audit: viewAudit, system: viewSystem,
+  jobs: viewJobs, help: viewHelp, account: viewAccount, users: viewUsers, ranges: viewRanges, audit: viewAudit, system: viewSystem,
 };
 const TITLES = {
-  dashboard: "Dashboard", catalog: "Catalog", practice: "Practice", progress: "Progress", jobs: "Jobs", account: "Account",
+  dashboard: "Dashboard", catalog: "Catalog", practice: "Practice", progress: "Progress", jobs: "Jobs", help: "Help", account: "Account",
   users: "Users", ranges: "All labs", audit: "Audit log", system: "System",
 };
 const ADMIN_VIEWS = ["users", "ranges", "audit", "system"];
@@ -450,6 +450,9 @@ async function route() {
   try { await views[name](arg ? decodeURIComponent(arg) : ""); }
   catch (e) { if (e.message !== "logged out") setView(empty("alert", "Something went wrong", e.message, btn("Try again", route, { ic: "refresh" }))); }
 }
+// stale is true when the user went to another page while this one loaded:
+// it must not draw over the new page.
+const stale = name => state.view !== name;
 function skeleton() {
   return h("div", {}, h("div", { class: "sk-stats" }, [1, 2, 3, 4].map(() => h("div", { class: "skeleton" }))), h("div", { class: "skeleton sk-block" }));
 }
@@ -517,7 +520,7 @@ function welcome() {
       btn("Deploy", () => deploy([e.id]), { cls: "sm primary", ic: "rocket" }))));
   }).catch(() => put(list));
   const reach = state.me.lab_port ? "Open it in your browser with the Open button on its card."
-    : "Reach it at its IP from a machine on your range network.";
+    : "Its card on the Dashboard lists its addresses.";
   return h("div", { class: "welcome" },
     h("h3", {}, "Welcome! Here is how it works"),
     h("ol", { class: "steps" },
@@ -527,7 +530,8 @@ function welcome() {
     h("h3", {}, "Good first labs"), list,
     h("div", { class: "row" },
       btn("Browse the catalog", () => { location.hash = "#catalog"; }, { ic: "catalog" }),
-      btn("Mystery lab", () => { location.hash = "#practice"; }, { cls: "ghost", ic: "shuffle" })));
+      btn("Mystery lab", () => { location.hash = "#practice"; }, { cls: "ghost", ic: "shuffle" }),
+      btn("Help", () => { location.hash = "#help"; }, { cls: "ghost", ic: "book" })));
 }
 function labCard(l, { owner = false } = {}) {
   const st = { running: "running", partial: "partial", stopped: "stopped" }[l.state] || "stopped";
@@ -624,6 +628,7 @@ async function showLogs(l) {
 
 async function viewDashboard() {
   const [o, labs] = await Promise.all([api("/api/overview"), api("/api/labs")]);
+  if (stale("dashboard")) return;
   state.me.quota = o.quota;
   setTitle(`${greeting()}, ${o.user.username}`, rangeLine(o));
   const statsBox = h("div", { class: "stats" });
@@ -714,6 +719,7 @@ async function loadCatalog(force) {
 async function viewCatalog(arg) {
   if (arg === "?new") { catalogState.filter = "new"; history.replaceState(null, "", "#catalog"); }
   await loadCatalog(true);
+  if (stale("catalog")) return;
   renderCatalog();
   if (arg && /^\d+$/.test(arg)) showEnv(+arg);
 }
@@ -936,6 +942,7 @@ async function showEnv(id, reload = false) {
 
 async function viewPractice() {
   const [labs] = await Promise.all([api("/api/labs"), state.tags ? null : loadCatalog()]);
+  if (stale("practice")) return;
   const hidden = labs.filter(l => l.hidden);
   const tagSel = h("select", { "aria-label": "Category" }, h("option", { value: "" }, "Any category"),
     ...(state.tags || []).map(t => h("option", { value: t.tag }, `${t.tag} (${t.count})`)));
@@ -971,6 +978,17 @@ async function viewPractice() {
   every(10000, () => !document.hidden && state.refresh?.());
 }
 
+// Help ------------------------------------------------------------------------------
+
+function viewHelp() {
+  setTitle("Help", "How to use vuldeploy");
+  const doc = $("#help-doc").content.cloneNode(true);
+  if (!isAdmin()) for (const el of $$("[data-admin]", doc)) el.remove();
+  const card = h("article", { class: "card doc" });
+  card.append(doc);
+  setView(card);
+}
+
 // Progress --------------------------------------------------------------------------
 
 function ring(frac, big, small) {
@@ -987,6 +1005,7 @@ function ring(frac, big, small) {
 
 async function viewProgress() {
   const [p, hist] = await Promise.all([api("/api/progress"), api("/api/history")]);
+  if (stale("progress")) return;
   const envLink = e => h("a", { href: `#catalog/${e.id}`, onclick: ev => { ev.preventDefault(); showEnv(e.id); } }, e.path);
   const frac = p.solved.length / Math.max(1, p.total);
   setTitle("Progress", `${p.solved.length} of ${p.total} environments solved`);
@@ -1020,6 +1039,7 @@ function jobStateIcon(status) {
 
 async function viewJobs(arg) {
   const list = await api("/api/jobs");
+  if (stale("jobs")) return;
   const ul = h("div", { class: "job-list" });
   const detail = h("div", {});
   let current = arg ? +arg : list[0]?.id;
@@ -1070,6 +1090,7 @@ async function viewJobs(arg) {
 
 async function viewAccount() {
   const sessions = await api("/api/account/sessions");
+  if (stale("account")) return;
   const me = state.me, q = me.quota;
   const cur = h("input", { type: "password", autocomplete: "current-password", required: true });
   const pw1 = h("input", { type: "password", autocomplete: "new-password", minlength: 8, required: true });
@@ -1115,6 +1136,7 @@ function genPassword() {
 
 async function viewUsers() {
   const users = await api("/api/admin/users");
+  if (stale("users")) return;
   const name = h("input", { placeholder: "e.g. alice", autocomplete: "off", pattern: "[a-z0-9][a-z0-9-]{0,19}", required: true, spellcheck: "false" });
   const pass = h("input", { type: "password", placeholder: "8+ characters", autocomplete: "new-password", required: true, minlength: 8 });
   const role = h("select", {}, h("option", { value: "user" }, "User"), h("option", { value: "admin" }, "Admin"));
@@ -1185,6 +1207,7 @@ function editQuota(u, patch) {
 
 async function viewRanges() {
   const labs = await api("/api/labs?all=1");
+  if (stale("ranges")) return;
   const owners = [...new Set(labs.map(l => l.owner || "admin"))].sort();
   const sel = h("select", { "aria-label": "Owner" }, h("option", { value: "" }, "Every owner"), ...owners.map(o => h("option", { value: o }, o)));
   const holder = h("div", {});
@@ -1242,6 +1265,7 @@ async function viewAudit() {
 
 async function viewSystem() {
   const [o, settings] = await Promise.all([api("/api/overview"), api("/api/admin/settings")]);
+  if (stale("system")) return;
   const disk = h("div", { class: "muted small" }, h("span", { class: "row" }, h("span", { class: "spinner" }), "Measuring disk use…"));
   api("/api/resources?all=1").then(res => put(disk, h("div", { class: "kv" },
     ...(res.disk || []).flatMap(d => [h("div", {}, d.Type), h("div", {}, `${d.Size} `, h("span", { class: "faint" }, `(${d.Reclaimable} reclaimable)`))])))).catch(e => { disk.textContent = e.message; });
@@ -1286,7 +1310,7 @@ async function openPalette() {
   api("/api/labs").then(l => { labs = l; if (d.open) render(); }).catch(() => null);
   let items = [], active = 0;
   const pages = Object.entries(TITLES).filter(([k]) => !ADMIN_VIEWS.includes(k) || isAdmin())
-    .map(([k, t]) => ({ group: "Pages", ic: { ranges: "ranges" }[k] || k, title: t, what: "page", go: () => { location.hash = "#" + k; } }));
+    .map(([k, t]) => ({ group: "Pages", ic: { ranges: "ranges", help: "book" }[k] || k, title: t, what: "page", go: () => { location.hash = "#" + k; } }));
   const render = () => {
     const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
     const match = s => words.every(w => s.toLowerCase().includes(w));
