@@ -246,7 +246,7 @@ No ports are published on the host; labs are reached from the range.
 	add("range", a.cmdInit(), a.cmdUp(), a.cmdDown(), a.cmdLifecycle("stop"), a.cmdLifecycle("start"),
 		a.cmdReset(), a.cmdStatus(), a.cmdHosts(), a.cmdApply(), a.cmdDestroy())
 	add("practice", a.cmdRandom(), a.cmdReveal())
-	add("access", a.cmdShell(), a.cmdExec(), a.cmdLogs(), a.cmdConnect(), a.cmdDisconnect())
+	add("access", a.cmdExec(), a.cmdLogs())
 	add("platform", a.cmdServe(), a.cmdUser(), a.cmdAudit())
 	add("maint", a.cmdDoctor(), a.cmdPull(), a.cmdPrune(), a.cmdConfig())
 	root.SetHelpCommandGroupID("maint")
@@ -1380,7 +1380,7 @@ examples:
 				errorf("deployed %d of %d hidden lab(s)", len(aliases), count)
 				return exitError(ExitError)
 			}
-			a.info("attack from 'vuldeploy shell' (e.g. nmap -sV <alias>); 'vuldeploy reveal <alias>' shows what a lab is")
+			a.info("'vuldeploy reveal <alias>' shows what a lab is")
 			return nil
 		},
 	}
@@ -1465,40 +1465,6 @@ func (a *app) completeHidden(cmd *cobra.Command, args []string, prefix string) (
 // Access -------------------------------------------------------------------------
 
 const shellCommand = "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"
-
-func (a *app) cmdShell() *cobra.Command {
-	var image string
-	c := &cobra.Command{
-		Use: "shell [-- COMMAND...]", Short: "Start a throwaway attacker container on the range",
-		Long: `Run a disposable container on the range network, removed on exit. Docker
-DNS works inside it, so labs are reachable by alias.
-
-examples:
-  vuldeploy shell
-  vuldeploy shell -- curl http://gotenberg-cve-2026-40281:3000
-  vuldeploy shell -- nmap -sV mystery-1a2b`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			r := a.rng()
-			if _, err := a.e.EnsureNetwork(cmd.Context(), r, false, nil); err != nil {
-				return err
-			}
-			if image == "" {
-				image = a.s.ShellImage
-			}
-			run := []string{"run", "--rm", "--interactive", "--network", r.Network, "--hostname", "attacker",
-				"--label", "vuldeploy.shell=true"}
-			if isTerminal(os.Stdin) && isTerminal(os.Stdout) {
-				run = append(run, "--tty")
-			}
-			if code := docker.Interactive(append(append(run, image), args...)...); code != 0 {
-				return exitError(code)
-			}
-			return nil
-		},
-	}
-	c.Flags().StringVar(&image, "image", "", "attacker image (default: from config, else "+config.DefaultShellImage+")")
-	return c
-}
 
 func (a *app) singleLab(ctx context.Context, ident string) (*lab.Lab, error) {
 	found, _, err := a.e.FindLabs(ctx, a.rng(), []string{ident})
@@ -1610,78 +1576,6 @@ func (a *app) cmdLogs() *cobra.Command {
 	c.Flags().StringVar(&service, "service", "", "only this service")
 	return c
 }
-
-func (a *app) cmdConnect() *cobra.Command {
-	return &cobra.Command{
-		Use: "connect CONTAINER", Short: "Attach an existing container to the range",
-		Long: `Attach an existing container to the range network and print its range IP.
-For a gluetun VPN container, also set FIREWALL_OUTBOUND_SUBNETS to the range
-subnet, and use IPs or 'vuldeploy hosts' (gluetun does not use Docker DNS).`,
-		Args: cobra.ExactArgs(1), ValidArgsFunction: a.completeContainers,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			r := a.rng()
-			n, err := a.e.EnsureNetwork(ctx, r, false, nil)
-			if err != nil {
-				return err
-			}
-			c, err := docker.ContainerInspect(ctx, args[0])
-			if err != nil {
-				return err
-			}
-			if c == nil {
-				return lab.Errorf("no such container: %s", args[0])
-			}
-			if mode := c.HostConfig.NetworkMode; strings.HasPrefix(mode, "container:") {
-				return lab.Errorf("%s shares the network of another container (%s); connect that container instead", args[0], mode)
-			}
-			if _, ok := c.NetworkSettings.Networks[r.Network]; !ok {
-				if err := docker.NetworkConnect(ctx, r.Network, args[0]); err != nil {
-					return err
-				}
-				c, _ = docker.ContainerInspect(ctx, args[0])
-				a.info("connected %s to range %s", args[0], r.Network)
-			} else {
-				a.info("%s is already on range %s", args[0], r.Network)
-			}
-			fmt.Println(orDash(c.NetworkSettings.Networks[r.Network].IPAddress))
-			if strings.Contains(c.Config.Image, "gluetun") {
-				warn("%s runs gluetun: add FIREWALL_OUTBOUND_SUBNETS=%s to its environment and recreate it, "+
-					"and use IPs or 'vuldeploy hosts' because gluetun does not use Docker DNS",
-					args[0], strings.Join(n.Subnets(), ","))
-			}
-			return nil
-		},
-	}
-}
-
-func (a *app) cmdDisconnect() *cobra.Command {
-	return &cobra.Command{
-		Use: "disconnect CONTAINER", Short: "Detach a container from the range",
-		Args: cobra.ExactArgs(1), ValidArgsFunction: a.completeContainers,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			r := a.rng()
-			c, err := docker.ContainerInspect(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			if c == nil {
-				return lab.Errorf("no such container: %s", args[0])
-			}
-			if _, ok := c.NetworkSettings.Networks[r.Network]; !ok {
-				a.info("%s is not on range %s", args[0], r.Network)
-				return nil
-			}
-			if err := docker.NetworkDisconnect(cmd.Context(), r.Network, args[0]); err != nil {
-				return err
-			}
-			a.info("disconnected %s from range %s", args[0], r.Network)
-			return nil
-		},
-	}
-}
-
-// Maintenance ----------------------------------------------------------------------
 
 func (a *app) cmdPull() *cobra.Command {
 	var jobs int

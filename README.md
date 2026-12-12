@@ -16,32 +16,50 @@ Admins manage users and quotas.
 
 ## Install
 
-On a Linux x86-64 machine with Docker:
+On a Linux x86-64 machine with Docker, save this as `compose.yaml` in a new
+folder (or download [the same file](compose.yaml)):
+
+```yaml
+services:
+  vuldeploy:
+    image: thescriptkid22/vuldeploy:latest
+    container_name: vuldeploy
+    restart: unless-stopped
+    ports:
+      - "5600:5600"   # web platform
+      - "5601:5601"   # labs opened in the browser (keep the same number)
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - vuldeploy:/data
+
+volumes:
+  vuldeploy:
+    name: vuldeploy
+```
+
+Then start it:
 
 ```bash
-docker run -d --name vuldeploy --restart unless-stopped \
-  -p 5600:5600 -p 5601:5601 \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  -v vuldeploy:/data \
-  thescriptkid22/vuldeploy
+docker compose up -d
 ```
 
 Open **http://your-server:5600** and create the admin account. The setup page
 is open for 15 minutes after the start; if it closes, run
-`docker restart vuldeploy`.
+`docker compose restart`.
 
-Port 5600 is the web platform and 5601 opens labs in the browser. To keep
-them local, use `-p 127.0.0.1:5600:5600 -p 127.0.0.1:5601:5601` and connect
-with `ssh -L 5600:localhost:5600 -L 5601:localhost:5601 you@server`.
-Prefer Compose? [compose.yaml](compose.yaml) does the same.
+To keep vuldeploy local, change the ports to `"127.0.0.1:5600:5600"` and
+`"127.0.0.1:5601:5601"` and connect with
+`ssh -L 5600:localhost:5600 -L 5601:localhost:5601 you@server`.
 
 ## Manage
 
+Run the `docker compose` commands in the folder with `compose.yaml`:
+
 | Task | Command |
 |---|---|
-| Start / stop | `docker start vuldeploy` / `docker stop vuldeploy` |
-| Logs | `docker logs -f vuldeploy` |
-| Update vuldeploy | `docker pull thescriptkid22/vuldeploy && docker rm -f vuldeploy`, then the install command again |
+| Start / stop | `docker compose up -d` / `docker compose stop` |
+| Logs | `docker compose logs -f` |
+| Update vuldeploy | `docker compose pull && docker compose up -d` |
 | Update Vulhub | Admin → System → Update, or `docker exec vuldeploy vuldeploy update` |
 | Add a user | Admin → Users, or `docker exec -it vuldeploy vuldeploy user add NAME` |
 | Reset a password | `docker exec -it vuldeploy vuldeploy user passwd NAME` |
@@ -56,39 +74,29 @@ labs come back stopped.
 
 ```bash
 docker ps -aq --filter label=vuldeploy.env | xargs -r docker rm -f -v
-docker rm -f vuldeploy && docker volume rm vuldeploy
+docker compose down --volumes --rmi all
 docker network ls --format '{{.Name}}' | grep -E '^(vuldeploy$|vdu?-)' | xargs -r docker network rm
-docker image rm thescriptkid22/vuldeploy
 ```
 
 ## Using it
 
-- **Dashboard:** your running labs, with each service's IP and port (click to
-  copy) and a countdown until the lab expires. From here you can start, stop,
-  reset, extend, view logs or remove a lab.
-- **Catalog:** search by name, CVE or app, then deploy. Each environment opens
-  a walkthrough with your lab's real addresses filled in.
+The **Help** page in the app walks through everything. In short:
+
+- **Dashboard:** your labs, with each service's address and a countdown until
+  the lab expires: start, stop, reset, extend, view logs or remove.
+- **Catalog:** search by name, CVE or app, then deploy. Each environment has a
+  walkthrough with your lab's addresses filled in.
 - **Practice:** random labs under a codename, to identify without hints.
 - **Progress:** what you have solved, your favorites and your notes.
 - **Admin:** users and quotas, every user's labs, the audit log, Vulhub
   updates and disk cleanup.
 
-Press **Ctrl K** anywhere to jump to a page, lab or environment.
+**Reaching labs:** labs run on isolated networks with no published ports.
+Click **Open** on a lab's card to use a web service in a new browser tab
+(through port 5601). Only a lab's owner can open it.
 
-**Reaching labs:** click **Open** on a lab's card to use it in a new browser
-tab (through port 5601). For other tools, work from inside the range, with
-the alias from [Command line](#command-line):
-
-- `vuldeploy shell` opens a toolbox container on the range.
-- `vuldeploy connect <container>` attaches your own container, such as Kali,
-  to the range.
-
-**User limits** (changeable per user):
-
-- 3 labs at a time.
-- 2 GB of memory per container.
-- No internet access.
-- Labs stop after 8 hours.
+**User limits** (changeable per user): 3 labs at a time, 2 GB of memory per
+container, no internet access, and labs stop after 8 hours.
 
 ## Command line
 
@@ -108,7 +116,7 @@ vuldeploy --help                # everything else
 The defaults suit most setups. `vuldeploy config` shows every setting and
 where its value comes from. To change one, add it to `/data/config.toml`
 (`docker exec -it vuldeploy vi /data/config.toml`), for example
-`lab_ttl = "4h"` or `user_max_labs = 5`, then run `docker restart vuldeploy`.
+`lab_ttl = "4h"` or `user_max_labs = 5`, then run `docker compose restart`.
 
 ## Known limitations
 
@@ -116,7 +124,6 @@ where its value comes from. To change one, add it to `/data/config.toml`
   which.
 - Some images exist for one CPU architecture only.
 - A browser shows one opened lab at a time: opening another switches it.
-- Publish the lab port as the same number on the host (5601:5601).
 - Privileged environments can escape to the host. Users can't deploy them
   unless an admin allows it.
 

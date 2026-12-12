@@ -39,7 +39,7 @@
       <p id="setup-invalid" class="alert bad" hidden>Use a username of letters and digits and a password of at least 8 characters.</p>
       <button type="submit" class="btn primary block">Create admin and log in</button>
     </form>
-    <p id="setup-closed">No admin account was created in the first 15 minutes, so setup is closed. Restart vuldeploy (<code>docker restart vuldeploy</code>) and create it right away.</p>
+    <p id="setup-closed">No admin account was created in the first 15 minutes, so setup is closed. Restart vuldeploy (<code>docker compose restart</code>) and create it right away.</p>
     <div class="login-foot">vuldeploy {{VERSION}}</div>
   </div>
 </section>
@@ -54,6 +54,7 @@
       <a href="#practice" data-view="practice" data-icon="practice">Practice</a>
       <a href="#progress" data-view="progress" data-icon="progress">Progress</a>
       <a href="#jobs" data-view="jobs" data-icon="jobs">Jobs <span id="jobs-badge" class="badge" hidden></span></a>
+      <a href="#help" data-view="help" data-icon="book">Help</a>
       <div class="nav-admin" hidden>
         <div class="nav-title">Admin</div>
         <a href="#users" data-view="users" data-icon="users">Users</a>
@@ -84,6 +85,75 @@
     <main id="view" tabindex="-1"></main>
   </div>
 </div>
+
+<template id="help-doc">
+  <h2>Getting started</h2>
+  <ol>
+    <li><b>Find an environment</b> in the <a href="#catalog">Catalog</a>: search by name, CVE or app, or filter by
+      category. <kbd>Ctrl K</kbd> jumps to any environment, lab or page.</li>
+    <li><b>Deploy it.</b> It is downloaded and started on your own network. Follow it on <a href="#jobs">Jobs</a>; the
+      first deploy of an environment takes longest.</li>
+    <li><b>Open it.</b> On the <a href="#dashboard">Dashboard</a>, the lab's card lists each service and its address.
+      <b>Open</b> shows a web service in a new browser tab.</li>
+    <li><b>Follow the walkthrough.</b> <b>Guide</b> on the card explains the vulnerability and how to exploit it, with
+      your lab's addresses filled in.</li>
+    <li><b>Mark it solved</b> in the environment's panel, where you can also keep notes and add it to your
+      favorites.</li>
+  </ol>
+
+  <h2>Your labs</h2>
+  <ul>
+    <li><b>Start</b> and <b>Stop</b> keep a lab and its data. <b>Reset</b> deploys it again from scratch. The bin
+      button removes it.</li>
+    <li><b>Logs</b> shows what the lab's containers print: the first place to look when something does not work.</li>
+    <li>Labs expire: the card counts down, and <b>Extend</b> gives more time. An expired lab is stopped (or removed,
+      depending on the server's settings).</li>
+    <li>Your limits (labs at a time, lab lifetime, internet access) are on <a href="#account">Account</a>, where you
+      also change your password.</li>
+  </ul>
+
+  <h2>Reaching a lab</h2>
+  <ul>
+    <li>Each user's labs run on their own isolated network (a "range"). They publish no ports on the server.</li>
+    <li><b>Open</b> forwards a web service of your lab to your browser. Only you can open your labs.</li>
+    <li>A browser shows one opened lab at a time: opening another one switches to it.</li>
+    <li>Services that are not web pages, such as databases or SSH, have no <b>Open</b> button.</li>
+    <li>If an opened lab shows an error page, it is probably still starting: wait a few seconds and reload.</li>
+  </ul>
+
+  <h2>Practice</h2>
+  <ul>
+    <li><b>Mystery labs</b> are random environments under a codename such as <code>mystery-1a2b</code>. You only see
+      the address and the open ports: work out what it is, exploit it, then <b>Reveal</b> it.</li>
+    <li><b>Pick one for me</b> opens a random environment you have not solved yet.</li>
+  </ul>
+
+  <h2>Progress</h2>
+  <p>What you have solved, overall and by category, with your favorites and notes. Notes are private to you.</p>
+
+  <section data-admin>
+    <h2>Administration</h2>
+    <ul>
+      <li><b>Users</b>: create accounts (a random password is suggested), set passwords, make admins, disable or delete
+        accounts, and set quotas. Each user gets their own range.</li>
+      <li><b>All labs</b>: every user's labs, to stop or remove them.</li>
+      <li><b>Audit log</b>: who did what, and when.</li>
+      <li><b>System</b>: update Vulhub to get new environments, free disk space by removing unused images, and see
+        the server's settings.</li>
+      <li>Environments that run privileged can take over the server. Users cannot deploy them unless the settings
+        allow it.</li>
+    </ul>
+  </section>
+
+  <h2>Troubleshooting</h2>
+  <ul>
+    <li><b>"Vulhub is still downloading"</b>: this happens right after the first start. Wait a minute.</li>
+    <li><b>A deploy fails</b>: its job on <a href="#jobs">Jobs</a> says why. Some images exist for one CPU type only,
+      and a few environments need a file created first (their walkthrough says so).</li>
+    <li><b>A lab runs but misbehaves</b>: check <b>Logs</b>, then <b>Reset</b> it.</li>
+    <li><b>You reached your lab limit</b>: remove a lab you no longer need, or ask an admin for more.</li>
+  </ul>
+</template>
 
 <dialog id="modal" class="modal">
   <div class="modal-head">

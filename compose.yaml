@@ -1,5 +1,7 @@
-# vuldeploy with Docker Compose (the same as the docker run command in the
-# README): docker compose up -d, then open http://localhost:5600
+# vuldeploy: https://github.com/dover247/vuldeploy
+#
+#   docker compose up -d                          # start, then open http://your-server:5600
+#   docker compose pull && docker compose up -d   # update
 #
 # WARNING: the container controls Docker on this host through its socket.
 # Web admins, and anyone who can exec into the container, have root on the
