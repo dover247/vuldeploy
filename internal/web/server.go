@@ -356,6 +356,10 @@ func (s *Server) serveStatic(w http.ResponseWriter, name, mode string) {
 		kind = "text/css; charset=utf-8"
 	case strings.HasSuffix(name, ".svg"):
 		kind = "image/svg+xml"
+	case strings.HasSuffix(name, ".woff2"):
+		kind = "font/woff2"
+	case strings.HasSuffix(name, ".txt"):
+		kind = "text/plain; charset=utf-8"
 	}
 	setHeaders(w)
 	w.Header().Set("Content-Type", kind)

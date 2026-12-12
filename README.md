@@ -129,4 +129,4 @@ where its value comes from. To change one, add it to `/data/config.toml`
 
 ## License
 
-MIT. Vulhub's environments are under their own license.
+MIT. Vulhub's environments are under their own license. The bundled Inter font is under the SIL Open Font License (`internal/web/static/inter-license.txt`).

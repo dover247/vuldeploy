@@ -1005,7 +1005,7 @@ function ring(frac, big, small) {
   const r = 52, c = 2 * Math.PI * r;
   const wrap = h("div", { class: "ring" });
   wrap.innerHTML = `<svg viewBox="0 0 132 132"><defs><linearGradient id="ring-grad" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0%" stop-color="#8b6cff"/><stop offset="100%" stop-color="#22d3ee"/></linearGradient></defs>
+    <stop offset="0%" stop-color="#2563eb"/><stop offset="100%" stop-color="#60a5fa"/></linearGradient></defs>
     <circle class="track" cx="66" cy="66" r="${r}"/><circle class="bar" cx="66" cy="66" r="${r}" stroke-dasharray="${c}" stroke-dashoffset="${c}"/></svg>`;
   wrap.append(h("div", { class: "label" }, h("div", {}, h("strong", {}, big), h("span", {}, small))));
   const bar = $(".bar", wrap);
@@ -1034,7 +1034,7 @@ async function viewProgress() {
       h("a", { href: "#catalog", onclick: ev => { ev.preventDefault(); browseTag(t.tag); } }, t.tag),
       meter(t.solved / Math.max(1, t.total)), h("span", { class: "muted small", style: "text-align:right" }, `${t.solved} / ${t.total}`))))),
     p.favorites.length ? section("Favorites", h("div", { class: "card" }, h("ul", { class: "list-plain" },
-      p.favorites.map(e => h("li", {}, h("span", { class: "star", style: "color:#f5b937" }, icon("star", "fill")), envLink(e)))))) : null,
+      p.favorites.map(e => h("li", {}, h("span", { class: "star fav-star" }, icon("star", "fill")), envLink(e)))))) : null,
     section("History", table(["When", "Action", "Target", "Detail"], hist.map(ev => h("tr", {},
       h("td", { title: when(ev.time), class: "tight" }, ago(ev.time)), h("td", { class: "tight" }, pill(ev.action, "")), h("td", {}, ev.target || "-"),
       h("td", { class: "muted" }, ev.detail || ""))), "No history yet.")));
