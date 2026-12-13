@@ -496,6 +496,7 @@ dialog::backdrop { background: rgba(2, 6, 23, .62); backdrop-filter: blur(3px); 
 .toast .tmsg { font-weight: 600; }
 .toast .tdetail { color: var(--muted); font-size: 12.5px; word-break: break-word; }
 .toast .tdetail.mono { font-size: 12px; }
+.toast .toast-action { margin-top: 8px; }
 .toast::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--grad); transform-origin: left;
   animation: drain var(--life, 4.5s) linear forwards; opacity: .7; }
 .toast.ok::after { background: var(--ok); }

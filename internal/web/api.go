@@ -700,7 +700,12 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 			}
 			failed := 0
 			for _, env := range envs {
-				if err := s.deployOne(ctx, u, rg, env, o, false, out, logEvent); err != nil {
+				// Checked again here: other jobs may have added labs since the request.
+				err := s.roomFor(ctx, u, rg, env)
+				if err == nil {
+					err = s.deployOne(ctx, u, rg, env, o, false, out, logEvent)
+				}
+				if err != nil {
 					failed++
 					out.Printf("[%d] %s failed: %v", env.ID, env.Path, err)
 				}
@@ -855,6 +860,15 @@ func (s *Server) checkQuota(ctx context.Context, u *store.User, rg lab.Range, ad
 	return nil
 }
 
+// roomFor refuses env when deploying it would pass the user's lab limit.
+func (s *Server) roomFor(ctx context.Context, u *store.User, rg lab.Range, env *catalog.Environment) error {
+	adding, err := s.newOnRange(ctx, rg, []*catalog.Environment{env})
+	if err != nil {
+		return err
+	}
+	return s.checkQuota(ctx, u, rg, adding)
+}
+
 // deployOne checks and deploys one environment and records it.
 func (s *Server) deployOne(ctx context.Context, u *store.User, rg lab.Range, env *catalog.Environment,
 	o lab.Options, hidden bool, out *jobs.Output, logEvent func(string, string, string)) error {
@@ -882,6 +896,17 @@ func (s *Server) deployOne(ctx context.Context, u *store.User, rg lab.Range, env
 	if err != nil {
 		if hidden {
 			_ = s.E.Remove(context.WithoutCancel(ctx), rg.Project(o.Alias), true, nil)
+			return err
+		}
+		// What did start stays, so its logs can be read; record it so it
+		// still expires and counts towards the limit.
+		alias := o.Alias
+		if alias == "" {
+			alias = env.Alias
+		}
+		if cs, _ := docker.Containers(ctx, compose.LabelProject+"="+rg.Project(alias)); len(cs) > 0 {
+			_ = s.DB.RecordLab(rg.Project(alias), u.ID, env.Path, q.TTL)
+			out.Printf("[%d] the lab is on the dashboard: read its logs there, then reset or remove it", env.ID)
 		}
 		return err
 	}

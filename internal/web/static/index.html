@@ -97,7 +97,8 @@
     <li><b>Open it.</b> On the <a href="#dashboard">Dashboard</a>, the lab's card lists each service and its address.
       <b>Open</b> shows a web service in a new browser tab.</li>
     <li><b>Follow the walkthrough.</b> <b>Guide</b> on the card explains the vulnerability and how to exploit it, with
-      your lab's addresses filled in.</li>
+      your lab's addresses filled in. vuldeploy has already started the environment, so the guide skips Vulhub's
+      setup commands.</li>
     <li><b>Mark it solved</b> in the environment's panel, where you can also keep notes and add it to your
       favorites.</li>
   </ol>
@@ -108,7 +109,7 @@
       button removes it.</li>
     <li><b>Logs</b> shows what the lab's containers print: the first place to look when something does not work.</li>
     <li>Labs expire: the card counts down, and <b>Extend</b> gives more time. An expired lab is stopped (or removed,
-      depending on the server's settings).</li>
+      depending on the server's settings). You get a warning ten minutes before, on any page.</li>
     <li>Your limits (labs at a time, lab lifetime, internet access) are on <a href="#account">Account</a>, where you
       also change your password.</li>
   </ul>
@@ -149,8 +150,10 @@
   <h2>Troubleshooting</h2>
   <ul>
     <li><b>"Vulhub is still downloading"</b>: this happens right after the first start. Wait a minute.</li>
-    <li><b>A deploy fails</b>: its job on <a href="#jobs">Jobs</a> says why. Some images exist for one CPU type only,
-      and a few environments need a file created first (their walkthrough says so).</li>
+    <li><b>A deploy fails</b>: <b>View output</b> on the notice, or its job on <a href="#jobs">Jobs</a>, says why,
+      with the last lines the failing service printed. A lab that partly started stays on the Dashboard so you can
+      read its <b>Logs</b>; reset or remove it after. Some images exist for one CPU type only, and labs that download
+      something when they start need an admin to deploy them with internet access.</li>
     <li><b>A lab runs but misbehaves</b>: check <b>Logs</b>, then <b>Reset</b> it.</li>
     <li><b>You reached your lab limit</b>: remove a lab you no longer need, or ask an admin for more.</li>
   </ul>

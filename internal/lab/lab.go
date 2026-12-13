@@ -77,6 +77,8 @@ type Engine struct {
 	catMtime   time.Time
 	mountsOnce sync.Once
 	mounts     []docker.Mount
+	locksMu    sync.Mutex
+	locks      map[string]*sync.Mutex // per Compose project, see lockProject
 }
 
 // New returns an engine for settings.
@@ -456,16 +458,26 @@ func FailedContainers(ctx context.Context, project string) []string {
 	var out []string
 	hostArch := ""
 	for _, c := range cs {
-		if c.State.Running || c.State.Status == "created" {
-			continue
-		}
 		svc := c.Config.Labels[compose.LabelService]
-		msg := fmt.Sprintf("service %q exited with status %d", svc, c.State.ExitCode)
+		primary := c.Config.Labels[compose.LabelPrimary] == "true"
+		var msg string
+		switch {
+		case c.State.Restarting:
+			msg = fmt.Sprintf("service %q keeps crashing (exit status %d)", svc, c.State.ExitCode)
+		case c.State.Running || c.State.Status == "created":
+			continue
+		case c.State.ExitCode == 0 && !primary:
+			continue // a one-shot service, such as a database initialiser, that finished
+		default:
+			msg = fmt.Sprintf("service %q exited with status %d", svc, c.State.ExitCode)
+		}
 		if hostArch == "" {
 			hostArch = docker.ServerArch(ctx)
 		}
 		if arch := docker.ImageArch(ctx, c.Image); arch != "" && arch != hostArch {
 			msg += fmt.Sprintf(" (image is %s but this host is %s, so it cannot run here)", arch, hostArch)
+		} else if tail := docker.LogTail(ctx, c.ID, 3); tail != "" {
+			msg += "; its last output: " + tail
 		}
 		out = append(out, msg)
 	}
@@ -500,7 +512,9 @@ func (e *Engine) Deploy(ctx context.Context, r Range, env *catalog.Environment, 
 		o.Alias = env.Alias
 	}
 	project := r.Project(o.Alias)
-	cfg, err := docker.ComposeConfig(ctx, source, project)
+	unlock := e.lockProject(project)
+	defer unlock()
+	cfg, err := docker.ComposeConfig(ctx, source, project, compose.AddressEnv(o.Alias)...)
 	if err != nil {
 		return nil, err
 	}
@@ -524,16 +538,56 @@ func (e *Engine) Deploy(ctx context.Context, r Range, env *catalog.Environment, 
 		return nil, err
 	}
 	if err := docker.ComposeUp(ctx, out, project, file, o.Wait); err != nil {
-		return nil, err
+		return nil, startHint(err, o)
 	}
-	if failures := FailedContainers(ctx, project); len(failures) > 0 {
-		return nil, Errorf("%s", strings.Join(failures, "; "))
+	// A service can start and then crash a few seconds later (a missing
+	// database, a port it cannot bind): look again before calling it done.
+	failures := FailedContainers(ctx, project)
+	if len(failures) == 0 && !o.Wait {
+		select {
+		case <-time.After(settleTime):
+		case <-ctx.Done():
+		}
+		failures = FailedContainers(ctx, project)
+	}
+	if len(failures) > 0 {
+		return nil, startHint(Errorf("%s", strings.Join(failures, "; ")), o)
 	}
 	return warnings, nil
 }
 
+// settleTime is how long Deploy watches a lab for crashes after it starts.
+var settleTime = 5 * time.Second
+
+// startHint adds what usually explains a lab that does not start.
+func startHint(err error, o Options) error {
+	if o.Egress {
+		return err
+	}
+	return Errorf("%v (labs have no internet access: one that downloads something when it starts needs an admin to deploy it with internet access)", err)
+}
+
+// lockProject serialises deploys and removals of one Compose project, so two
+// jobs never run 'docker compose' on the same lab at once.
+func (e *Engine) lockProject(project string) func() {
+	e.locksMu.Lock()
+	if e.locks == nil {
+		e.locks = map[string]*sync.Mutex{}
+	}
+	m := e.locks[project]
+	if m == nil {
+		m = &sync.Mutex{}
+		e.locks[project] = m
+	}
+	e.locksMu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
 // Remove removes one lab, its volumes and its generated files.
 func (e *Engine) Remove(ctx context.Context, project string, volumes bool, out io.Writer) error {
+	unlock := e.lockProject(project)
+	defer unlock()
 	dir := e.ProjectDir(project)
 	if err := docker.ComposeDown(ctx, out, project, filepath.Join(dir, ComposeName), volumes); err != nil {
 		return err
@@ -751,6 +805,7 @@ func (e *Engine) Readme(ctx context.Context, env *catalog.Environment, raw bool,
 	if raw {
 		return string(data), nil
 	}
+	text := CleanReadme(string(data))
 	cfg, err := docker.ComposeConfig(ctx, cat.ComposeFile(env), "vd-"+env.Alias)
 	if err != nil {
 		return "", err
@@ -759,5 +814,5 @@ func (e *Engine) Readme(ctx context.Context, env *catalog.Environment, raw bool,
 	if err != nil {
 		return "", err
 	}
-	return RewriteAddresses(string(data), env.Alias, compose.PublishedMap(cfg), primary, ips), nil
+	return RewriteAddresses(text, env.Alias, compose.PublishedMap(cfg), primary, ips), nil
 }

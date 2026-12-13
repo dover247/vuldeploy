@@ -224,3 +224,35 @@ func TestMapBindSources(t *testing.T) {
 		t.Errorf("config file: %v", got)
 	}
 }
+
+func TestAddressVarsSetToAlias(t *testing.T) {
+	cfg := Config{"services": map[string]any{"rmi": map[string]any{
+		"image": "x", "environment": map[string]any{"RMIIP": "127.0.0.1", "OTHER": "127.0.0.1"},
+	}}}
+	env := build(t, cfg, Options{Alias: "rmi-lab"})["services"].(map[string]any)["rmi"].(map[string]any)["environment"].(map[string]any)
+	if env["RMIIP"] != "rmi-lab" || env["OTHER"] != "127.0.0.1" {
+		t.Errorf("environment = %v", env)
+	}
+	if got := AddressEnv("a"); len(got) != len(AddressVars) || got[0] != AddressVars[0]+"=a" {
+		t.Errorf("AddressEnv = %v", got)
+	}
+}
+
+func TestInitServicesRunFirst(t *testing.T) {
+	cfg := Config{"services": map[string]any{
+		"postgres":     map[string]any{"image": "pg"},
+		"airflow-init": map[string]any{"image": "af", "depends_on": map[string]any{"postgres": map[string]any{"condition": "service_healthy"}}},
+		"webserver":    map[string]any{"image": "af", "ports": []any{map[string]any{"target": 8080, "published": "8080"}}},
+	}}
+	svcs := build(t, cfg, Options{})["services"].(map[string]any)
+	dep := func(svc string) map[string]any {
+		d, _ := svcs[svc].(map[string]any)["depends_on"].(map[string]any)
+		return d
+	}
+	if c, _ := dep("webserver")["airflow-init"].(map[string]any); c["condition"] != "service_completed_successfully" {
+		t.Errorf("webserver must wait for airflow-init: %v", dep("webserver"))
+	}
+	if _, ok := dep("postgres")["airflow-init"]; ok {
+		t.Error("postgres is needed by airflow-init and must not wait for it")
+	}
+}

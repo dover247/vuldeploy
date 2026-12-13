@@ -6,6 +6,7 @@ package compose
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -266,13 +267,29 @@ type Options struct {
 	ForceMemory bool
 }
 
+// AddressVars are the variables some environments use to learn the address
+// attackers reach them at (Vulhub's "your-ip"), for RMI callbacks or a
+// frontend's API URL. On the range that is the lab's alias, not 127.0.0.1.
+var AddressVars = []string{"TARGET_IP", "CB_HOST", "RMIIP"}
+
+// AddressEnv returns AddressVars set to alias, for interpolation.
+func AddressEnv(alias string) []string {
+	env := make([]string, len(AddressVars))
+	for i, v := range AddressVars {
+		env[i] = v + "=" + alias
+	}
+	return env
+}
+
 // BuildRangeConfig returns a compose configuration that deploys an
 // environment on the range:
 //   - published ports and fixed container names are removed;
 //   - the project's own networks become internal unless Egress is set;
 //   - services that published ports join the external range network as
 //     <service>.<alias>, and the primary one also as <alias>;
-//   - every service carries vuldeploy.* labels.
+//   - every service carries vuldeploy.* labels;
+//   - AddressVars in a service's environment are set to the alias;
+//   - services wait for one-shot initialisers to finish (see orderInits).
 func BuildRangeConfig(cfg Config, envPath string, o Options) (Config, error) {
 	out := deepCopy(cfg)
 	out["name"] = o.Project
@@ -317,6 +334,8 @@ func BuildRangeConfig(cfg Config, envPath string, o Options) (Config, error) {
 	networks[RangeNetworkKey] = map[string]any{"name": o.Network, "external": true}
 	out["networks"] = networks
 
+	orderInits(svcs, exposed)
+
 	numbers := map[string]int{}
 	for i, name := range sortedKeys(exposed) {
 		numbers[name] = i + 1
@@ -333,6 +352,13 @@ func BuildRangeConfig(cfg Config, envPath string, o Options) (Config, error) {
 		}
 		delete(svc, "ports")
 		delete(svc, "container_name")
+		if env, ok := svc["environment"].(map[string]any); ok {
+			for _, v := range AddressVars {
+				if _, set := env[v]; set {
+					env[v] = o.Alias
+				}
+			}
+		}
 		if o.Memory != "" && (o.ForceMemory || str(svc["mem_limit"]) == "") {
 			svc["mem_limit"] = o.Memory
 			if o.ForceMemory {
@@ -361,6 +387,55 @@ func BuildRangeConfig(cfg Config, envPath string, o Options) (Config, error) {
 		}
 	}
 	return out, nil
+}
+
+// initName matches one-shot services that prepare others: airflow-init,
+// mongo-init-replica. Vulhub's READMEs run them before 'docker compose up';
+// started together, the others crash on an empty database.
+var initName = regexp.MustCompile(`(^|[-_])init([-_]|$)`)
+
+// orderInits makes every service that an initialiser does not itself need
+// wait until the initialiser has finished successfully.
+func orderInits(svcs map[string]map[string]any, exposed map[string][]string) {
+	for _, init := range sortedKeys(svcs) {
+		if !initName.MatchString(init) || len(exposed[init]) > 0 {
+			continue
+		}
+		needed := map[string]bool{init: true}
+		var walk func(string)
+		walk = func(name string) {
+			for dep := range dependsOn(svcs[name]) {
+				if !needed[dep] {
+					needed[dep] = true
+					walk(dep)
+				}
+			}
+		}
+		walk(init)
+		for _, name := range sortedKeys(svcs) {
+			if needed[name] {
+				continue
+			}
+			deps := dependsOn(svcs[name])
+			deps[init] = map[string]any{"condition": "service_completed_successfully", "required": true}
+			svcs[name]["depends_on"] = deps
+		}
+	}
+}
+
+// dependsOn returns a service's depends_on in its long form.
+func dependsOn(svc map[string]any) map[string]any {
+	switch d := svc["depends_on"].(type) {
+	case map[string]any:
+		return d
+	case []any:
+		out := map[string]any{}
+		for _, name := range d {
+			out[str(name)] = map[string]any{"condition": "service_started", "required": true}
+		}
+		return out
+	}
+	return map[string]any{}
 }
 
 // MapBindSources rewrites the host side of bind mounts, and of configs and

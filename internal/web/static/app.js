@@ -111,11 +111,13 @@ async function api(path, opts = {}) {
   if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
   return data;
 }
-function toast(msg, kind = "", detail = null, mono = false) {
-  const life = kind === "bad" ? 9000 : 4500;
+// action, when given, is { label, href }: a link in the toast, e.g. to a job's output.
+function toast(msg, kind = "", detail = null, mono = false, action = null) {
+  const life = kind === "bad" || action ? 9000 : 4500;
   const t = h("div", { class: "toast " + kind, role: kind === "bad" ? "alert" : "status" },
     icon(kind === "ok" ? "check" : kind === "bad" ? "alert" : "info", "ticon"),
-    h("div", {}, h("div", { class: "tmsg" }, msg), detail ? h("div", { class: "tdetail" + (mono ? " mono" : "") }, detail) : null));
+    h("div", {}, h("div", { class: "tmsg" }, msg), detail ? h("div", { class: "tdetail" + (mono ? " mono" : "") }, detail) : null,
+      action ? h("a", { class: "btn sm toast-action", href: action.href }, action.label) : null));
   t.style.setProperty("--life", life + "ms");
   const close = () => { t.classList.add("out"); setTimeout(() => { t.remove(); raiseToasts(); }, 250); };
   t.onclick = close;
@@ -226,7 +228,36 @@ function setView(...nodes) {
 function setTitle(title, sub = "") {
   $("#page-title").textContent = title;
   put($("#page-sub"), sub);
-  document.title = `${title} · vuldeploy`;
+  state.title = title;
+  docTitle();
+}
+// The tab title counts running jobs, so progress shows from another tab.
+function docTitle() {
+  document.title = (state.activeJobs ? `(${state.activeJobs}) ` : "") + `${state.title || "vuldeploy"} · vuldeploy`;
+}
+
+// Warn once when one of your labs has 10 minutes left, wherever you are in the app.
+const warnedExpiry = new Set();
+async function checkExpiry() {
+  const labs = await api("/api/labs").catch(() => null);
+  if (!labs) return;
+  const now = Date.now() / 1000;
+  for (const l of labs) {
+    const left = l.expires - now;
+    if (!l.expires || left <= 0 || left > 600 || warnedExpiry.has(l.project)) continue;
+    warnedExpiry.add(l.project);
+    toast(`${l.alias} expires in ${Math.max(1, Math.round(left / 60))} min`, "bad", "Extend it from its card to keep it.", false,
+      state.view === "dashboard" ? null : { label: "Go to my labs", href: "#dashboard" });
+  }
+}
+
+// The catalog keeps its search and filters when the page reloads.
+function saveCatalogState() {
+  const { text, tag, filter, page } = catalogState;
+  try { sessionStorage.setItem("vd-catalog", JSON.stringify({ text, tag, filter, page })); } catch { /* storage blocked */ }
+}
+function loadCatalogState() {
+  try { Object.assign(catalogState, JSON.parse(sessionStorage.getItem("vd-catalog") || "{}")); } catch { /* ignore */ }
 }
 function selectionInside(el) {
   const s = getSelection();
@@ -337,7 +368,9 @@ async function watchJob(id) {
     const j = d.job;
     if (["done", "failed", "cancelled"].includes(j.status)) {
       const word = { done: "Finished", failed: "Failed", cancelled: "Cancelled" }[j.status];
-      toast(`${word}: ${j.title}`, j.status === "done" ? "ok" : "bad", j.error || null);
+      const action = j.status === "failed" ? { label: "View output", href: `#jobs/${id}` }
+        : j.status === "done" && /^(deploy|random|reset)\b/.test(j.title) && state.view !== "dashboard" ? { label: "Go to my labs", href: "#dashboard" } : null;
+      toast(`${word}: ${j.title}`, j.status === "done" ? "ok" : "bad", j.error || null, false, action);
       break;
     }
   }
@@ -358,6 +391,8 @@ async function refreshJobsBadge() {
   const live = $("#jobs-live");
   live.hidden = !active.length;
   $("#jobs-live-text").textContent = active.length === 1 ? active[0].title : `${active.length} jobs running`;
+  state.activeJobs = active.length;
+  docTitle();
   for (const j of active) watchJob(j.id);
 }
 
@@ -914,7 +949,7 @@ async function showEnv(id, reload = false) {
     addCodeCopy(readme);
     put(addrNote, raw.checked ? h("div", { class: "alert" }, icon("info"), h("div", {}, "Showing Vulhub's original addresses (your-ip)."))
       : r.ips ? h("div", { class: "alert ok" }, icon("check"), h("div", {}, "Addresses point to your deployed lab's IPs."))
-        : h("div", { class: "alert info" }, icon("info"), h("div", {}, "Addresses use range names. Deploy the lab to see its IPs here.")));
+        : h("div", { class: "alert info" }, icon("info"), h("div", {}, "Deploy the lab and vuldeploy starts it for you, so this guide leaves out Vulhub's setup steps. Addresses use range names until then.")));
   };
   raw.onchange = loadReadme;
   const notes = h("textarea", { placeholder: "Payloads, what worked, what did not… Saved automatically." }, p.notes || "");
@@ -1429,8 +1464,12 @@ async function boot() {
   });
   // Expiry countdowns tick every second without redrawing the page.
   setInterval(() => { for (const el of $$("[data-expires]")) tickExpiry(el); }, 1000);
+  loadCatalogState();
+  addEventListener("pagehide", saveCatalogState);
   route();
   refreshJobsBadge();
   setInterval(refreshJobsBadge, 15000);
+  setTimeout(checkExpiry, 3000);
+  setInterval(checkExpiry, 60000);
 }
 boot();

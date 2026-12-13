@@ -31,11 +31,19 @@ func Run(ctx context.Context, out io.Writer, args ...string) (string, error) {
 
 // RunIn is Run in directory dir.
 func RunIn(ctx context.Context, dir string, out io.Writer, args ...string) (string, error) {
+	return runEnv(ctx, dir, nil, out, args...)
+}
+
+// runEnv is RunIn with extra environment variables (KEY=value).
+func runEnv(ctx context.Context, dir string, env []string, out io.Writer, args ...string) (string, error) {
 	if Verbose {
 		fmt.Fprintln(os.Stderr, "+ docker "+strings.Join(args, " "))
 	}
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var stdout, stderr bytes.Buffer
 	if out != nil {
 		cmd.Stdout, cmd.Stderr = out, out
@@ -246,16 +254,37 @@ func NetworkDisconnect(ctx context.Context, network, container string) error {
 
 // Containers -----------------------------------------------------------------
 
+// LogTail returns the last n lines a container wrote, on one line, or "".
+func LogTail(ctx context.Context, id string, n int) string {
+	// Containers write to both streams; take them together.
+	raw, err := exec.CommandContext(ctx, "docker", "logs", "--tail", fmt.Sprint(n), id).CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	for _, l := range strings.Split(string(raw), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	s := strings.Join(lines, " | ")
+	if len(s) > 400 {
+		s = s[len(s)-400:]
+	}
+	return s
+}
+
 // Container is the part of 'docker inspect' vuldeploy uses.
 type Container struct {
 	ID    string `json:"Id"`
 	Name  string `json:"Name"`
 	Image string `json:"Image"`
 	State struct {
-		Status   string `json:"Status"`
-		Running  bool   `json:"Running"`
-		ExitCode int    `json:"ExitCode"`
-		Health   *struct {
+		Status     string `json:"Status"`
+		Running    bool   `json:"Running"`
+		Restarting bool   `json:"Restarting"`
+		ExitCode   int    `json:"ExitCode"`
+		Health     *struct {
 			Status string `json:"Status"`
 		} `json:"Health"`
 		StartedAt string `json:"StartedAt"`
@@ -439,9 +468,10 @@ func SystemDF(ctx context.Context) ([]DiskUsage, error) {
 // Compose --------------------------------------------------------------------
 
 // ComposeConfig returns the normalised configuration of a compose file.
-func ComposeConfig(ctx context.Context, file, project string) (map[string]any, error) {
+// env sets variables the file interpolates (KEY=value).
+func ComposeConfig(ctx context.Context, file, project string, env ...string) (map[string]any, error) {
 	dir := file[:strings.LastIndex(file, "/")]
-	out, err := Run(ctx, nil, "compose", "--project-name", project, "--project-directory", dir,
+	out, err := runEnv(ctx, "", env, nil, "compose", "--project-name", project, "--project-directory", dir,
 		"--file", file, "config", "--format", "json")
 	if err != nil {
 		return nil, err
