@@ -12,8 +12,7 @@ services:
     container_name: vuldeploy
     restart: unless-stopped
     ports:
-      - "5600:5600"   # web platform
-      - "5601:5601"   # labs opened in the browser (keep the same number)
+      - "5600:5600"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - vuldeploy:/data

@@ -231,7 +231,7 @@ func HostPath(mounts []Mount, path string) (string, bool) {
 }
 
 // NetworkRemove removes a network, first detaching vuldeploy's own
-// container if the lab proxy joined it.
+// container if it is attached (versions before 1.6.1 joined ranges to open labs).
 func NetworkRemove(ctx context.Context, name string) error {
 	if self := Self(); self != "" {
 		_, _ = Run(ctx, nil, "network", "disconnect", "--force", name, self)

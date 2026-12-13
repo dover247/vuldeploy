@@ -28,7 +28,6 @@ const (
 	DefaultSubnet     = "10.250.0.0/20"
 	DefaultJobs       = 4
 	DefaultListen     = "0.0.0.0:5600"
-	DefaultLabListen  = "0.0.0.0:5601"
 	// SubnetPool holds every range subnet; user ranges get a /24 from it.
 	SubnetPool = "10.250.0.0/16"
 )
@@ -74,7 +73,6 @@ type Settings struct {
 
 	// Web platform.
 	Listen          string
-	LabListen       string // lab proxy ("" = off)
 	PublicURL       string
 	UserMemory      string        // memory limit forced on users' containers
 	UserMaxLabs     int           // labs per user (0 = unlimited)
@@ -96,7 +94,7 @@ var keys = []key{
 	{"vulhub_dir", "str"}, {"vulhub_repo", "str"}, {"network", "str"}, {"subnet", "str"},
 	{"state_dir", "str"}, {"memory", "str"}, {"egress", "bool"},
 	{"jobs", "int"},
-	{"listen", "str"}, {"lab_listen", "str"}, {"public_url", "str"}, {"user_memory", "str"},
+	{"listen", "str"}, {"public_url", "str"}, {"user_memory", "str"},
 	{"user_max_labs", "int"}, {"lab_ttl", "dur"}, {"expiry_action", "str"},
 	{"user_risky_envs", "bool"}, {"min_free_memory_mb", "int"},
 }
@@ -162,7 +160,7 @@ func defaults(env map[string]string) map[string]any {
 		"network": DefaultNetwork,
 		"subnet":  DefaultSubnet, "state_dir": filepath.Join(state, Prog),
 		"memory": "", "egress": false, "jobs": int64(DefaultJobs),
-		"listen": DefaultListen, "lab_listen": DefaultLabListen,
+		"listen":     DefaultListen,
 		"public_url": "", "user_memory": "2g", "user_max_labs": int64(3),
 		"lab_ttl": "8h", "expiry_action": "stop", "user_risky_envs": false,
 		"min_free_memory_mb": int64(1024),
@@ -200,6 +198,10 @@ func parseEnv(name, value, kind string) (any, error) {
 	return value, nil
 }
 
+// removedKeys are settings of older versions, accepted and ignored so their
+// config files still load.
+var removedKeys = map[string]bool{"lab_listen": true, "shell_image": true}
+
 // Load builds the settings from options and the environment.
 func Load(opts Options, env map[string]string) (*Settings, error) {
 	if env == nil {
@@ -223,7 +225,7 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	}
 	var unknown []string
 	for k := range fileValues {
-		if _, ok := known[k]; !ok {
+		if _, ok := known[k]; !ok && !removedKeys[k] {
 			unknown = append(unknown, k)
 		}
 	}
@@ -295,7 +297,6 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	set(&s.StateDir, "state_dir")
 	set(&s.Memory, "memory")
 	set(&s.Listen, "listen")
-	set(&s.LabListen, "lab_listen")
 	set(&s.PublicURL, "public_url")
 	set(&s.UserMemory, "user_memory")
 	set(&s.ExpiryAction, "expiry_action")
@@ -369,7 +370,7 @@ func (s *Settings) Values() map[string]string {
 		"network": s.Network, "subnet": s.Subnet,
 		"state_dir": s.StateDir, "memory": s.Memory,
 		"egress": strconv.FormatBool(s.Egress), "jobs": strconv.Itoa(s.Jobs),
-		"listen": s.Listen, "lab_listen": s.LabListen,
+		"listen":     s.Listen,
 		"public_url": s.PublicURL, "user_memory": s.UserMemory,
 		"user_max_labs": strconv.Itoa(s.UserMaxLabs), "lab_ttl": ttl,
 		"expiry_action":      s.ExpiryAction,
@@ -403,7 +404,6 @@ const Template = `# vuldeploy configuration. Every key is optional; remove the l
 
 # Web platform ('vuldeploy serve').
 # listen = "0.0.0.0:5600"
-# lab_listen = "0.0.0.0:5601"   # opens labs in the browser; "" turns it off
 # public_url = "http://lab.example.net:5600"
 # user_memory = "2g"         # memory limit forced on users' containers
 # user_max_labs = 3          # labs per user, 0 = unlimited (admins: none)

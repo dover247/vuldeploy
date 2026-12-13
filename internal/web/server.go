@@ -67,10 +67,8 @@ type Server struct {
 
 	mu         sync.Mutex
 	failures   map[string][]time.Time
-	joined     map[string]bool // range networks the lab proxy joined
-	secret     []byte          // signs lab cookies
-	setupUntil time.Time       // the first admin can be created until then
-	setupMu    sync.Mutex      // serializes creating the first admin
+	setupUntil time.Time  // the first admin can be created until then
+	setupMu    sync.Mutex // serializes creating the first admin
 	mux        *http.ServeMux
 }
 
@@ -78,7 +76,7 @@ type Server struct {
 func New(s *config.Settings, e *lab.Engine, db *store.Store) *Server {
 	srv := &Server{S: s, E: e, DB: db, Jobs: jobs.NewRunner(s.Jobs),
 		Log: log.New(os.Stderr, "", log.LstdFlags), failures: map[string][]time.Time{},
-		joined: map[string]bool{}, secret: randomBytes(32)}
+	}
 	if n, err := db.CountUsers(); err == nil && n == 0 {
 		srv.setupUntil = time.Now().Add(SetupWindow)
 	}
@@ -98,16 +96,6 @@ func (s *Server) Run(ctx context.Context, listen string) error {
 		return lab.Errorf("cannot listen on %s: %v", listen, err)
 	}
 	go s.background(ctx)
-	if s.S.LabListen != "" {
-		labSrv := &http.Server{Addr: s.S.LabListen, Handler: s.LabHandler(), ReadHeaderTimeout: 10 * time.Second,
-			ErrorLog: log.New(io.Discard, "", 0)}
-		labLn, err := net.Listen("tcp", s.S.LabListen)
-		if err != nil {
-			return lab.Errorf("cannot listen on %s (lab_listen): %v", s.S.LabListen, err)
-		}
-		go func() { _ = labSrv.Serve(labLn) }()
-		go func() { <-ctx.Done(); _ = labSrv.Close() }()
-	}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)

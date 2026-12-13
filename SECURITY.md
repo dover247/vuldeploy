@@ -16,23 +16,17 @@ runs on as a lab machine.
   (admins, or users when `user_risky_envs` is on) can take over the host
   whatever its network.
 - **Labs publish no ports.** They are only reachable from inside a range
-  network, or through the lab port below. Do not change that on an
-  internet-facing host.
-- **Opening labs in the browser.** The lab port (5601) forwards to a lab
-  only for its owner, with a valid session. vuldeploy's own cookies are
-  removed before a request reaches the lab, and the API refuses requests
-  coming from lab pages. To use it, vuldeploy's container joins the range
-  network of a lab that is opened.
+  network. Do not change that on an internet-facing host.
 - **First admin.** Until an account exists, whoever opens the page first
   can create the admin, for 15 minutes after vuldeploy starts. Create it
-  right after installing, or publish the ports on `127.0.0.1` until then.
+  right after installing, or publish the port on `127.0.0.1` until then.
 
 ## Recommendations
 
 - Run vuldeploy on a dedicated VM or machine, not on a host with other
   services or data.
-- Publish both ports (5600 and 5601) on `127.0.0.1` and use an SSH tunnel,
-  or put them behind a reverse proxy with HTTPS, unless the host is on a
+- Publish port 5600 on `127.0.0.1` and use an SSH tunnel, or put it
+  behind a reverse proxy with HTTPS, unless the host is on a
   trusted lab network. Sessions use cookies, and passwords travel in the
   clear over plain HTTP.
 - Make only people you would give root to admins.

@@ -506,16 +506,7 @@ function skeleton() {
 
 // endpointRow shows one port of a lab: IP:port first (click to copy), and the
 // DNS name on the range under it.
-// Ports that are almost never a web page: no Open button for them.
-const NOT_WEB = new Set([21, 22, 23, 25, 53, 110, 111, 135, 139, 143, 389, 445, 873, 1099, 1433, 1521, 2181, 3306, 3389,
-  4369, 5432, 5672, 5900, 6379, 9042, 9092, 11211, 27017, 61616]);
-function openUrl(project, ep) {
-  const to = `${ep.ip}:${ep.port}`;
-  return `http://${location.hostname}:${state.me.lab_port}/__vuldeploy/open?` + new URLSearchParams({ lab: project, to });
-}
-// endpointRow shows one port of a lab. project is set for the user's own
-// labs, which can be opened in the browser.
-function endpointRow(ep, running, project) {
+function endpointRow(ep, running) {
   const has = !!ep.ip;
   const addr = has ? `${ep.ip}:${ep.port}` : `${ep.name}:${ep.port}`;
   const ip = h("span", { class: "ip", title: "Click to copy" }, has ? ep.ip : ep.name, h("span", { class: "port" }, ":" + ep.port),
@@ -523,11 +514,9 @@ function endpointRow(ep, running, project) {
   ip.onclick = () => copy(addr, "Copied the address", row);
   const name = has ? h("span", { class: "name", title: "Click to copy the range name" }, `${ep.name}:${ep.port}`) : h("span", { class: "name" }, running ? "no IP yet" : "start the lab to get an IP");
   if (has) name.onclick = () => copy(`${ep.name}:${ep.port}`, "Copied the range name", row);
-  const canOpen = project && has && running && state.me.lab_port && ep.proto === "tcp" && !NOT_WEB.has(+ep.port);
   const row = h("div", { class: "endpoint" + (has ? "" : " off") },
     h("span", { class: "svc", title: ep.service }, ep.service),
     h("div", { class: "addr" }, ip, name),
-    canOpen ? h("a", { class: "btn sm primary", href: openUrl(project, ep), target: "_blank", rel: "noopener", title: "Open this port in a new tab" }, icon("external"), "Open") : null,
     copyBtn(addr, "Copied the address", "Copy address"));
   return row;
 }
@@ -564,8 +553,7 @@ function welcome() {
         h("div", { class: "muted small" }, why)),
       btn("Deploy", () => deploy([e.id]), { cls: "sm primary", ic: "rocket" }))));
   }).catch(() => put(list));
-  const reach = state.me.lab_port ? "Open it in your browser with the Open button on its card."
-    : "Its card on the Dashboard lists its addresses.";
+  const reach = "Its card on the Dashboard lists its addresses on the range.";
   return h("div", { class: "welcome" },
     h("h3", {}, "Welcome! Here is how it works"),
     h("ol", { class: "steps" },
@@ -595,7 +583,7 @@ function labCard(l, { owner = false } = {}) {
   const eps = l.endpoints || [];
   const running = l.state !== "stopped";
   const endpoints = eps.length
-    ? eps.map(ep => endpointRow(ep, running, owner ? null : l.project))
+    ? eps.map(ep => endpointRow(ep, running))
     : [h("div", { class: "endpoint off" }, h("span", { class: "svc" }, "ip"),
       h("div", { class: "addr" }, h("span", { class: "ip" }, l.ip || "—"), h("span", { class: "name" }, "no ports published")),
       l.ip ? copyBtn(l.ip, "Copied the IP") : null)];
@@ -830,7 +818,7 @@ function renderCatalog() {
         h("td", { class: "tight" }, h("div", { class: "row" }, e.deployed ? pill("deployed", "running") : null, e.solved ? pill("solved") : null,
           e.has_notes ? h("span", { title: "Has notes", class: "faint" }, icon("note")) : null)),
         h("td", { class: "actions tight" }, e.deployed
-          ? btn("Open", ev => { ev.stopPropagation(); location.hash = "#dashboard"; }, { cls: "sm", ic: "dashboard" })
+          ? btn("My labs", ev => { ev.stopPropagation(); location.hash = "#dashboard"; }, { cls: "sm", ic: "dashboard", title: "Show it on the dashboard" })
           : btn("Deploy", ev => { ev.stopPropagation(); deploy([e.id]); }, { cls: "sm", ic: "rocket" })));
       return tr;
     });
@@ -929,7 +917,7 @@ async function showEnv(id, reload = false) {
       h("div", { class: "section-head" }, h("h3", {}, "Your lab"), pill(deployed.state, { running: "running", partial: "partial" }[deployed.state] || "stopped"),
         h("span", { class: "spacer" }), h("span", { class: "muted small" }, "Click an address to copy it")),
       h("div", { class: "endpoints", style: "padding:0" }, deployed.endpoints.length
-        ? deployed.endpoints.map(ep => endpointRow(ep, deployed.state !== "stopped", deployed.project))
+        ? deployed.endpoints.map(ep => endpointRow(ep, deployed.state !== "stopped"))
         : h("div", { class: "muted small" }, "This environment publishes no ports.")))
     : h("div", { class: "alert info" }, icon("network"), h("div", {}, "Once deployed, it gets an IP on your range network ",
       h("span", { class: "mono" }, state.me.range.network), " and the name ", h("span", { class: "mono" }, e.alias), ". Addresses show up here and in the walkthrough."));

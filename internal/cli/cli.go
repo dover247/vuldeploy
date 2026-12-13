@@ -1789,9 +1789,6 @@ Create the first admin on the web page, or with 'vuldeploy user add NAME --admin
 			if srv.SetupOpen() {
 				a.info("no accounts yet: open %s within %d minutes to create the admin", url, int(web.SetupWindow.Minutes()))
 			}
-			if a.s.LabListen != "" {
-				a.info("labs open in the browser through %s", a.s.LabListen)
-			}
 			return srv.Run(ctx, listen)
 		},
 	}

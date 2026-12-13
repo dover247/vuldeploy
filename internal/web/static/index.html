@@ -94,8 +94,8 @@
       category. <kbd>Ctrl K</kbd> jumps to any environment, lab or page.</li>
     <li><b>Deploy it.</b> It is downloaded and started on your own network. Follow it on <a href="#jobs">Jobs</a>; the
       first deploy of an environment takes longest.</li>
-    <li><b>Open it.</b> On the <a href="#dashboard">Dashboard</a>, the lab's card lists each service and its address.
-      <b>Open</b> shows a web service in a new browser tab.</li>
+    <li><b>Find its address.</b> On the <a href="#dashboard">Dashboard</a>, the lab's card lists each service with its
+      IP, port and range name. Click one to copy it.</li>
     <li><b>Follow the walkthrough.</b> <b>Guide</b> on the card explains the vulnerability and how to exploit it, with
       your lab's addresses filled in. vuldeploy has already started the environment, so the guide skips Vulhub's
       setup commands.</li>
@@ -117,10 +117,9 @@
   <h2>Reaching a lab</h2>
   <ul>
     <li>Each user's labs run on their own isolated network (a "range"). They publish no ports on the server.</li>
-    <li><b>Open</b> forwards a web service of your lab to your browser. Only you can open your labs.</li>
-    <li>A browser shows one opened lab at a time: opening another one switches to it.</li>
-    <li>Services that are not web pages, such as databases or SSH, have no <b>Open</b> button.</li>
-    <li>If an opened lab shows an error page, it is probably still starting: wait a few seconds and reload.</li>
+    <li>Reach a lab from a machine on its range, at the addresses on its card. Your admin sets up that access.</li>
+    <li>If a lab does not answer, it is probably still starting: wait a few seconds and try again, then check
+      <b>Logs</b>.</li>
   </ul>
 
   <h2>Practice</h2>

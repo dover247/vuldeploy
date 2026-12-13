@@ -67,7 +67,7 @@ func (s *Server) apiRoutes(m *http.ServeMux) {
 // Account and overview -----------------------------------------------------
 
 func (s *Server) apiMe(w http.ResponseWriter, r *http.Request, u *store.User) {
-	writeJSON(w, 200, map[string]any{"user": u, "range": s.RangeOf(u), "quota": s.QuotaOf(u), "lab_port": s.labPort()})
+	writeJSON(w, 200, map[string]any{"user": u, "range": s.RangeOf(u), "quota": s.QuotaOf(u)})
 }
 
 func readLastUpdate(stateDir string) map[string]any {

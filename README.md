@@ -26,8 +26,7 @@ services:
     container_name: vuldeploy
     restart: unless-stopped
     ports:
-      - "5600:5600"   # web platform
-      - "5601:5601"   # labs opened in the browser (keep the same number)
+      - "5600:5600"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - vuldeploy:/data
@@ -47,9 +46,8 @@ Open **http://your-server:5600** and create the admin account. The setup page
 is open for 15 minutes after the start; if it closes, run
 `docker compose restart`.
 
-To keep vuldeploy local, change the ports to `"127.0.0.1:5600:5600"` and
-`"127.0.0.1:5601:5601"` and connect with
-`ssh -L 5600:localhost:5600 -L 5601:localhost:5601 you@server`.
+To keep vuldeploy local, change the port to `"127.0.0.1:5600:5600"` and
+connect with `ssh -L 5600:localhost:5600 you@server`.
 
 ## Manage
 
@@ -91,9 +89,10 @@ The **Help** page in the app walks through everything. In short:
 - **Admin:** users and quotas, every user's labs, the audit log, Vulhub
   updates and disk cleanup.
 
-**Reaching labs:** labs run on isolated networks with no published ports.
-Click **Open** on a lab's card to use a web service in a new browser tab
-(through port 5601). Only a lab's owner can open it.
+**Reaching labs:** labs run on isolated range networks with no published
+ports. Their cards list each service's IP and range name; reach them from a
+machine attached to the range (for example an attack container you run on
+the `vuldeploy` network, or `vdu-<user>` for a user).
 
 **User limits** (changeable per user): 3 labs at a time, 2 GB of memory per
 container, no internet access, and labs stop after 8 hours.

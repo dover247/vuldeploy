@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"strings"
 
@@ -74,16 +73,6 @@ func (a *app) cmdDoctor() *cobra.Command {
 				report("warn", "No accounts yet", "open the web page to create the admin (restart vuldeploy if setup has closed)")
 			} else if err == nil {
 				report("ok", fmt.Sprintf("Accounts: %d", n), "")
-			}
-
-			switch {
-			case a.s.LabListen == "":
-				report("warn", "Opening labs in the browser is off (lab_listen is empty)", "")
-			case docker.Self() == "":
-				report("warn", "Opening labs in the browser needs vuldeploy to run in its container", "")
-			default:
-				_, port, _ := net.SplitHostPort(a.s.LabListen)
-				report("ok", "Labs open in the browser on port "+port, "")
 			}
 
 			if failed {
