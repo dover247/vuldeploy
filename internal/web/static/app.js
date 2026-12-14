@@ -473,10 +473,10 @@ function addCodeCopy(root) {
 
 const views = {
   dashboard: viewDashboard, catalog: viewCatalog, practice: viewPractice, progress: viewProgress,
-  jobs: viewJobs, help: viewHelp, account: viewAccount, users: viewUsers, ranges: viewRanges, audit: viewAudit, system: viewSystem,
+  jobs: viewJobs, docs: viewDocs, account: viewAccount, users: viewUsers, ranges: viewRanges, audit: viewAudit, system: viewSystem,
 };
 const TITLES = {
-  dashboard: "Dashboard", catalog: "Catalog", practice: "Practice", progress: "Progress", jobs: "Jobs", help: "Help", account: "Account",
+  dashboard: "Dashboard", catalog: "Catalog", practice: "Practice", progress: "Progress", jobs: "Jobs", docs: "Docs", account: "Account",
   users: "Users", ranges: "All labs", audit: "Audit log", system: "System",
 };
 const ADMIN_VIEWS = ["users", "ranges", "audit", "system"];
@@ -485,6 +485,7 @@ async function route() {
   state.timers = [];
   state.refresh = null;
   let [name, arg] = location.hash.slice(1).split("/");
+  if (name === "help") { name = "docs"; history.replaceState(null, "", "#docs"); }
   if (!views[name] || (ADMIN_VIEWS.includes(name) && !isAdmin())) name = "dashboard";
   const changed = state.view !== name;
   state.view = name;
@@ -564,7 +565,7 @@ function welcome() {
     h("div", { class: "row" },
       btn("Browse the catalog", () => { location.hash = "#catalog"; }, { ic: "catalog" }),
       btn("Mystery lab", () => { location.hash = "#practice"; }, { cls: "ghost", ic: "shuffle" }),
-      btn("Help", () => { location.hash = "#help"; }, { cls: "ghost", ic: "book" })));
+      btn("Docs", () => { location.hash = "#docs"; }, { cls: "ghost", ic: "book" })));
 }
 function labCard(l, { owner = false } = {}) {
   const st = { running: "running", partial: "partial", stopped: "stopped" }[l.state] || "stopped";
@@ -673,8 +674,8 @@ async function viewDashboard() {
     const q = o.quota;
     const memFrac = o.memory.total ? 1 - o.memory.available / o.memory.total : null;
     put(statsBox, 
-      stat("layers", "My labs", [String(o.labs), q.max_labs ? h("small", {}, ` / ${q.max_labs}`) : null],
-        `${o.running} running`, q.max_labs ? o.labs / q.max_labs : null),
+      stat("layers", "Running labs", [String(o.running), q.max_labs ? h("small", {}, ` / ${q.max_labs}`) : null],
+        `${o.labs} on your range`, q.max_labs ? o.running / q.max_labs : null),
       stat("flag", "Solved", [String(o.solved), h("small", {}, ` / ${o.environments}`)],
         h("a", { href: "#progress" }, "See progress →"), o.solved / Math.max(1, o.environments), "ok"),
       stat("catalog", "Catalog", String(o.environments),
@@ -1011,11 +1012,11 @@ async function viewPractice() {
   every(10000, () => !document.hidden && state.refresh?.());
 }
 
-// Help ------------------------------------------------------------------------------
+// Docs ------------------------------------------------------------------------------
 
-function viewHelp() {
-  setTitle("Help", "How to use vuldeploy");
-  const doc = $("#help-doc").content.cloneNode(true);
+function viewDocs() {
+  setTitle("Docs", "How vuldeploy works");
+  const doc = $("#docs-doc").content.cloneNode(true);
   if (!isAdmin()) for (const el of $$("[data-admin]", doc)) el.remove();
   const card = h("article", { class: "card doc" });
   card.append(doc);
@@ -1142,7 +1143,7 @@ async function viewAccount() {
           h("div", {}, h("h3", {}, me.user.username), pill(me.user.role, me.user.role))),
         h("div", { class: "kv" },
           h("div", {}, "Range"), h("div", { class: "mono" }, me.range.network),
-          h("div", {}, "Lab limit"), h("div", {}, q.max_labs || "unlimited"),
+          h("div", {}, "Lab limit"), h("div", {}, q.max_labs ? `${q.max_labs} running` : "unlimited"),
           h("div", {}, "Memory"), h("div", {}, q.memory ? `${q.memory} per container` : "no limit"),
           h("div", {}, "Lab lifetime"), h("div", {}, q.ttl || "no expiry"),
           h("div", {}, "Internet"), h("div", {}, isAdmin() ? "admins choose per deploy" : "blocked for your labs"))),
@@ -1343,7 +1344,7 @@ async function openPalette() {
   api("/api/labs").then(l => { labs = l; if (d.open) render(); }).catch(() => null);
   let items = [], active = 0;
   const pages = Object.entries(TITLES).filter(([k]) => !ADMIN_VIEWS.includes(k) || isAdmin())
-    .map(([k, t]) => ({ group: "Pages", ic: { ranges: "ranges", help: "book" }[k] || k, title: t, what: "page", go: () => { location.hash = "#" + k; } }));
+    .map(([k, t]) => ({ group: "Pages", ic: { ranges: "ranges", docs: "book" }[k] || k, title: t, what: "page", go: () => { location.hash = "#" + k; } }));
   const render = () => {
     const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
     const match = s => words.every(w => s.toLowerCase().includes(w));

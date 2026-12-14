@@ -721,6 +721,17 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 		if err != nil {
 			return "", nil, err
 		}
+		if name == "start" || name == "reset" {
+			starting := 0
+			for _, l := range targets {
+				if l.Running() == 0 {
+					starting++
+				}
+			}
+			if err := s.checkQuota(ctx, u, rg, starting); err != nil {
+				return "", nil, err
+			}
+		}
 		verb := map[string]string{"down": "remove", "stop": "stop", "start": "start", "reset": "reset"}[name]
 		labels := make([]string, len(targets))
 		for i, l := range targets {
@@ -829,9 +840,10 @@ func (s *Server) newOnRange(ctx context.Context, rg lab.Range, envs []*catalog.E
 	if err != nil {
 		return 0, err
 	}
+	// A stopped lab of the same environment starts again, so it counts.
 	have := map[string]bool{}
 	for _, l := range labs {
-		if !l.Hidden {
+		if !l.Hidden && l.Running() > 0 {
 			have[l.Path] = true
 		}
 	}
@@ -844,18 +856,25 @@ func (s *Server) newOnRange(ctx context.Context, rg lab.Range, envs []*catalog.E
 	return n, nil
 }
 
-// checkQuota refuses deployments past the user's lab limit.
+// checkQuota refuses starting labs past the user's limit. Only running labs
+// count: expired labs are stopped, and they use no memory or CPU.
 func (s *Server) checkQuota(ctx context.Context, u *store.User, rg lab.Range, adding int) error {
 	q := s.QuotaOf(u)
-	if q.MaxLabs == 0 {
+	if q.MaxLabs == 0 || adding == 0 {
 		return nil
 	}
 	labs, err := s.E.Labs(ctx, rg.Network)
 	if err != nil {
 		return err
 	}
-	if len(labs)+adding > q.MaxLabs {
-		return lab.Errorf("you can have %d lab(s) at a time and have %d; remove one first", q.MaxLabs, len(labs))
+	running := 0
+	for _, l := range labs {
+		if l.Running() > 0 {
+			running++
+		}
+	}
+	if running+adding > q.MaxLabs {
+		return lab.Errorf("you can run %d lab(s) at a time and have %d running; stop or remove one first", q.MaxLabs, running)
 	}
 	return nil
 }

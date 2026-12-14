@@ -75,7 +75,7 @@ type Settings struct {
 	Listen          string
 	PublicURL       string
 	UserMemory      string        // memory limit forced on users' containers
-	UserMaxLabs     int           // labs per user (0 = unlimited)
+	UserMaxLabs     int           // running labs per user (0 = unlimited)
 	LabTTL          time.Duration // default lifetime of users' labs (0 = none)
 	ExpiryAction    string        // "stop" or "remove"
 	UserRiskyEnvs   bool          // may users deploy privileged environments
@@ -406,7 +406,7 @@ const Template = `# vuldeploy configuration. Every key is optional; remove the l
 # listen = "0.0.0.0:5600"
 # public_url = "http://lab.example.net:5600"
 # user_memory = "2g"         # memory limit forced on users' containers
-# user_max_labs = 3          # labs per user, 0 = unlimited (admins: none)
+# user_max_labs = 3          # running labs per user, 0 = unlimited (admins: none)
 # lab_ttl = "8h"             # users' labs expire after this, 0 = never
 # expiry_action = "stop"     # or "remove"
 # user_risky_envs = false    # let users deploy privileged environments

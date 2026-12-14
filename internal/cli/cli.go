@@ -1992,7 +1992,7 @@ func (a *app) cmdUser() *cobra.Command {
 		},
 	}
 	set.Flags().StringVar(&role, "role", "", "admin or user")
-	set.Flags().IntVar(&maxLabs, "max-labs", 0, "labs at a time (0 = unlimited, -1 = the default)")
+	set.Flags().IntVar(&maxLabs, "max-labs", 0, "running labs at a time (0 = unlimited, -1 = the default)")
 	set.Flags().StringVar(&memory, "memory", "", `memory per container, e.g. 1g ("default" = the default)`)
 	set.Flags().BoolVar(&enable, "enable", false, "allow logging in again")
 	set.Flags().BoolVar(&disable, "disable", false, "block logging in and end sessions")

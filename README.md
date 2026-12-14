@@ -78,7 +78,7 @@ docker network ls --format '{{.Name}}' | grep -E '^(vuldeploy$|vdu?-)' | xargs -
 
 ## Using it
 
-The **Help** page in the app walks through everything. In short:
+The **Docs** page in the app covers everything. In short:
 
 - **Dashboard:** your labs, with each service's address and a countdown until
   the lab expires: start, stop, reset, extend, view logs or remove.
@@ -94,8 +94,9 @@ ports. Their cards list each service's IP and range name; reach them from a
 machine attached to the range (for example an attack container you run on
 the `vuldeploy` network, or `vdu-<user>` for a user).
 
-**User limits** (changeable per user): 3 labs at a time, 2 GB of memory per
-container, no internet access, and labs stop after 8 hours.
+**User limits** (changeable per user): 3 running labs at a time (stopped labs
+don't count), 2 GB of memory per container, no internet access, and labs stop
+after 8 hours.
 
 ## Command line
 
@@ -122,7 +123,6 @@ where its value comes from. To change one, add it to `/data/config.toml`
 - A few environments need a file you create first. Their walkthrough says
   which.
 - Some images exist for one CPU architecture only.
-- A browser shows one opened lab at a time: opening another switches it.
 - Privileged environments can escape to the host. Users can't deploy them
   unless an admin allows it.
 
