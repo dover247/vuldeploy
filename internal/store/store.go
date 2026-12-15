@@ -4,11 +4,13 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +18,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite" // database/sql driver "sqlite"
@@ -33,8 +37,8 @@ const (
 // MinPassword is the minimum password length.
 const MinPassword = 8
 
-// SessionTTL is how long a login lasts.
-const SessionTTL = 30 * 24 * time.Hour
+// SessionTTL is the longest a login lasts, however active it is.
+const SessionTTL = 7 * 24 * time.Hour
 
 var usernameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,19}$`)
 
@@ -55,7 +59,7 @@ type Store struct {
 
 const schema = `
 CREATE TABLE IF NOT EXISTS users (
-    id         INTEGER PRIMARY KEY,
+    id         INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused
     username   TEXT NOT NULL UNIQUE,
     password   TEXT NOT NULL,
     role       TEXT NOT NULL DEFAULT 'user',
@@ -81,6 +85,7 @@ CREATE TABLE IF NOT EXISTS labs (
     created  INTEGER NOT NULL,
     expires  INTEGER,             -- NULL: never
     expired  INTEGER NOT NULL DEFAULT 0
+    -- owner_name, egress, risky: added by migrate
 );
 CREATE TABLE IF NOT EXISTS progress (
     user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -100,6 +105,7 @@ CREATE TABLE IF NOT EXISTS audit (
     action TEXT NOT NULL,
     target TEXT NOT NULL DEFAULT '',
     detail TEXT NOT NULL DEFAULT ''
+    -- result, reason, ua, owner, request_id, extra: added by migrate
 );
 CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
 CREATE INDEX IF NOT EXISTS audit_user ON audit(user, time);
@@ -121,8 +127,116 @@ func Open(stateDir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("cannot initialise %s: %v", path, err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("cannot upgrade %s: %v", path, err)
+	}
 	_ = os.Chmod(path, 0o600)
 	return &Store{db: db}, nil
+}
+
+// added are columns of later versions, created when missing.
+var added = map[string][]string{
+	"audit": {"result TEXT NOT NULL DEFAULT ''", "reason TEXT NOT NULL DEFAULT ''", "ua TEXT NOT NULL DEFAULT ''",
+		"owner TEXT NOT NULL DEFAULT ''", "request_id TEXT NOT NULL DEFAULT ''", "extra TEXT NOT NULL DEFAULT ''"},
+	"labs": {"owner_name TEXT NOT NULL DEFAULT ''", "egress INTEGER NOT NULL DEFAULT 0", "risky INTEGER NOT NULL DEFAULT 0"},
+}
+
+func columns(db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out[name] = true
+	}
+	return out, rows.Err()
+}
+
+// migrate upgrades a database made by an older version.
+func migrate(db *sql.DB) error {
+	for _, table := range []string{"audit", "labs"} {
+		have, err := columns(db, table)
+		if err != nil {
+			return err
+		}
+		for _, c := range added[table] {
+			name, _, _ := strings.Cut(c, " ")
+			if have[name] {
+				continue
+			}
+			if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + c); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS audit_ip ON audit(ip, time)`); err != nil {
+		return err
+	}
+	return autoincrementUsers(db)
+}
+
+// autoincrementUsers rebuilds an old users table, whose IDs could be reused
+// after a delete: a new account must never inherit an old one's jobs.
+func autoincrementUsers(db *sql.DB) error {
+	var ddl string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'`).Scan(&ddl); err != nil {
+		return err
+	}
+	if strings.Contains(strings.ToUpper(ddl), "AUTOINCREMENT") {
+		return nil
+	}
+	ctx := context.Background()
+	conn, err := db.Conn(ctx) // foreign_keys is set per connection
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer func() { _, _ = conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`) }()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, q := range []string{
+		`CREATE TABLE users_new (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused
+    username   TEXT NOT NULL UNIQUE,
+    password   TEXT NOT NULL,
+    role       TEXT NOT NULL DEFAULT 'user',
+    disabled   INTEGER NOT NULL DEFAULT 0,
+    max_labs   INTEGER,           -- NULL: the configured default
+    memory     TEXT,              -- NULL: the configured default
+    created    INTEGER NOT NULL,
+    last_login INTEGER
+)`,
+		`INSERT INTO users_new (` + userColumns + `) SELECT ` + userColumns + ` FROM users`,
+		`DROP TABLE users`,
+		`ALTER TABLE users_new RENAME TO users`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return err
+	}
+	bad := rows.Next()
+	rows.Close()
+	if bad {
+		return errors.New("foreign key check failed after rebuilding users")
+	}
+	return tx.Commit()
 }
 
 // Close closes the database.
@@ -268,18 +382,35 @@ func (s *Store) CreateUser(username, password, role string, hashed bool) (*User,
 	return s.User(id)
 }
 
+// Reasons a login fails, for the audit log only: people are told
+// "wrong username or password" whatever the reason.
+const (
+	ReasonUnknownUser = "unknown_user"
+	ReasonBadPassword = "bad_password"
+	ReasonDisabled    = "disabled"
+)
+
+// AuthError is a failed login; Reason is one of the Reason constants.
+type AuthError struct{ Reason string }
+
+func (e *AuthError) Error() string { return "wrong username or password" }
+
 // Authenticate checks a username and password. Disabled accounts fail.
+// A wrong login returns an *AuthError.
 func (s *Store) Authenticate(username, password string) (*User, error) {
 	u, err := s.UserByName(username)
 	if errors.Is(err, ErrNotFound) {
 		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
-		return nil, ErrNotFound
+		return nil, &AuthError{ReasonUnknownUser}
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !CheckPassword(u.password, password) || u.Disabled {
-		return nil, ErrNotFound
+	if !CheckPassword(u.password, password) {
+		return nil, &AuthError{ReasonBadPassword}
+	}
+	if u.Disabled {
+		return nil, &AuthError{ReasonDisabled}
 	}
 	_, _ = s.db.Exec(`UPDATE users SET last_login = ? WHERE id = ?`, now(), u.ID)
 	return u, nil
@@ -401,34 +532,78 @@ func (s *Store) CreateSession(userID int64, ip, agent string) (string, error) {
 
 // SessionUser returns the enabled user owning a valid session.
 func (s *Store) SessionUser(token string) (*User, error) {
+	u, _, err := s.Session(token, 0)
+	return u, err
+}
+
+// Session returns the enabled user owning a valid session, and the session.
+// A session unused for longer than idle (0: no limit) ends.
+func (s *Store) Session(token string, idle time.Duration) (*User, *Session, error) {
 	if token == "" {
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	id := hashToken(token)
-	var userID, expires, lastSeen int64
-	err := s.db.QueryRow(`SELECT user_id, expires, last_seen FROM sessions WHERE id = ?`, id).Scan(&userID, &expires, &lastSeen)
+	x := &Session{}
+	var userID int64
+	err := s.db.QueryRow(`SELECT user_id, created, expires, last_seen, ip, agent FROM sessions WHERE id = ?`, id).
+		Scan(&userID, &x.Created, &x.Expires, &x.LastSeen, &x.IP, &x.Agent)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	t := now()
-	if expires < t {
+	if x.Expires < t || (idle > 0 && t-x.LastSeen > int64(idle/time.Second)) {
 		_, _ = s.db.Exec(`DELETE FROM sessions WHERE id = ?`, id)
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	u, err := s.User(userID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if u.Disabled {
-		return nil, ErrNotFound
+		return nil, nil, ErrNotFound
 	}
-	if t-lastSeen > 60 {
+	if t-x.LastSeen > 60 {
 		_, _ = s.db.Exec(`UPDATE sessions SET last_seen = ? WHERE id = ?`, t, id)
 	}
-	return u, nil
+	x.ID, x.Current = id[:12], true
+	return u, x, nil
+}
+
+// SetSessionIP records the address a session is now used from.
+func (s *Store) SetSessionIP(token, ip string) error {
+	_, err := s.db.Exec(`UPDATE sessions SET ip = ? WHERE id = ?`, ip, hashToken(token))
+	return err
+}
+
+// DeleteSessions ends every session of a user and returns how many.
+func (s *Store) DeleteSessions(userID int64) (int, error) {
+	res, err := s.db.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+var sessionIDRe = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+// DeleteSessionByID ends one session of a user by its short ID, as
+// Sessions lists it.
+func (s *Store) DeleteSessionByID(userID int64, short string) error {
+	if !sessionIDRe.MatchString(short) {
+		return ErrNotFound
+	}
+	res, err := s.db.Exec(`DELETE FROM sessions WHERE user_id = ? AND substr(id, 1, 12) = ?`, userID, short)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // DeleteSession ends a session by cookie value.
@@ -474,16 +649,25 @@ func (s *Store) PruneSessions() error {
 
 // LabMeta is what the database knows about a deployed lab.
 type LabMeta struct {
-	Project string `json:"project"`
-	UserID  *int64 `json:"user_id"`
-	EnvPath string `json:"env_path"`
-	Created int64  `json:"created"`
-	Expires *int64 `json:"expires"`
-	Expired bool   `json:"expired"` // the expiry action already ran
+	Project   string `json:"project"`
+	UserID    *int64 `json:"user_id"`
+	OwnerName string `json:"owner_name"` // who deployed it, kept after they are deleted
+	EnvPath   string `json:"env_path"`
+	Created   int64  `json:"created"`
+	Expires   *int64 `json:"expires"`
+	Expired   bool   `json:"expired"` // the expiry action already ran
+	Egress    bool   `json:"egress"`
+	Risky     bool   `json:"risky"` // deployed with weakened isolation
 }
 
 // RecordLab notes a (re)deployed lab; ttl 0 means no expiry.
 func (s *Store) RecordLab(project string, userID int64, envPath string, ttl time.Duration) error {
+	return s.RecordDeploy(LabMeta{Project: project, EnvPath: envPath}, userID, ttl)
+}
+
+// RecordDeploy notes a (re)deployed lab, who deployed it and how; ttl 0
+// means no expiry. UserID, Created, Expires and Expired of m are ignored.
+func (s *Store) RecordDeploy(m LabMeta, userID int64, ttl time.Duration) error {
 	var expires any
 	if ttl > 0 {
 		expires = now() + int64(ttl/time.Second)
@@ -492,34 +676,55 @@ func (s *Store) RecordLab(project string, userID int64, envPath string, ttl time
 	if userID > 0 {
 		uid = userID
 	}
-	_, err := s.db.Exec(`INSERT INTO labs (project, user_id, env_path, created, expires, expired) VALUES (?, ?, ?, ?, ?, 0)
+	_, err := s.db.Exec(`INSERT INTO labs (project, user_id, env_path, created, expires, expired, owner_name, egress, risky)
+        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
         ON CONFLICT(project) DO UPDATE SET user_id = excluded.user_id, env_path = excluded.env_path,
-        created = excluded.created, expires = excluded.expires, expired = 0`, project, uid, envPath, now(), expires)
+        created = excluded.created, expires = excluded.expires, expired = 0, owner_name = excluded.owner_name,
+        egress = excluded.egress, risky = excluded.risky`,
+		m.Project, uid, m.EnvPath, now(), expires, m.OwnerName, m.Egress, m.Risky)
 	return err
+}
+
+const labColumns = `project, user_id, env_path, created, expires, expired, owner_name, egress, risky`
+
+func scanLab(row interface{ Scan(...any) error }) (*LabMeta, error) {
+	m := &LabMeta{}
+	var uid, exp sql.NullInt64
+	var expired, egress, risky int
+	if err := row.Scan(&m.Project, &uid, &m.EnvPath, &m.Created, &exp, &expired, &m.OwnerName, &egress, &risky); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if uid.Valid {
+		m.UserID = &uid.Int64
+	}
+	if exp.Valid {
+		m.Expires = &exp.Int64
+	}
+	m.Expired, m.Egress, m.Risky = expired != 0, egress != 0, risky != 0
+	return m, nil
+}
+
+// Lab returns the metadata of one lab.
+func (s *Store) Lab(project string) (*LabMeta, error) {
+	return scanLab(s.db.QueryRow(`SELECT `+labColumns+` FROM labs WHERE project = ?`, project))
 }
 
 // LabMetas returns metadata for every known lab, by project.
 func (s *Store) LabMetas() (map[string]*LabMeta, error) {
-	rows, err := s.db.Query(`SELECT project, user_id, env_path, created, expires, expired FROM labs`)
+	rows, err := s.db.Query(`SELECT ` + labColumns + ` FROM labs`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string]*LabMeta{}
 	for rows.Next() {
-		m := &LabMeta{}
-		var uid, exp sql.NullInt64
-		var expired int
-		if err := rows.Scan(&m.Project, &uid, &m.EnvPath, &m.Created, &exp, &expired); err != nil {
+		m, err := scanLab(rows)
+		if err != nil {
 			return nil, err
 		}
-		if uid.Valid {
-			m.UserID = &uid.Int64
-		}
-		if exp.Valid {
-			m.Expires = &exp.Int64
-		}
-		m.Expired = expired != 0
 		out[m.Project] = m
 	}
 	return out, rows.Err()
@@ -626,56 +831,138 @@ func (s *Store) CountDeploy(userID int64, envPath string) error {
 
 // Audit ----------------------------------------------------------------------------
 
-// Event is one audit log entry.
+// Event is one audit log entry. Action is the event name (auth.login,
+// lab.deploy ...); Extra holds the rest of the event as a JSON object.
 type Event struct {
-	ID     int64  `json:"id"`
-	Time   int64  `json:"time"`
-	User   string `json:"user"`
-	IP     string `json:"ip"`
-	Action string `json:"action"`
-	Target string `json:"target"`
-	Detail string `json:"detail"`
+	ID        int64           `json:"id"`
+	Time      int64           `json:"time"`
+	User      string          `json:"user"`
+	IP        string          `json:"ip"`
+	Action    string          `json:"action"`
+	Target    string          `json:"target"`
+	Detail    string          `json:"detail"`
+	Result    string          `json:"result"`
+	Reason    string          `json:"reason"`
+	UA        string          `json:"ua"`
+	Owner     string          `json:"owner"`
+	RequestID string          `json:"request_id"`
+	Extra     json.RawMessage `json:"extra,omitempty"`
 }
 
-// Log records an audit event.
-func (s *Store) Log(user, ip, action, target, detail string) {
-	_, _ = s.db.Exec(`INSERT INTO audit (time, user, ip, action, target, detail) VALUES (?, ?, ?, ?, ?, ?)`,
-		now(), user, ip, action, target, detail)
+// MaxField is the longest target or detail stored.
+const MaxField = 256
+
+// Clean replaces control characters (which could forge log lines) and caps
+// s at n bytes without splitting a character.
+func Clean(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(s, "?"))
+	if len(s) > n {
+		s = s[:n]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
+	}
+	return s
+}
+
+// Log records a simple audit event.
+func (s *Store) Log(user, ip, action, target, detail string) error {
+	return s.Record(Event{User: user, IP: ip, Action: action, Target: target, Detail: detail})
+}
+
+// Record stores an audit event; Time 0 means now.
+func (s *Store) Record(e Event) error {
+	if e.Time == 0 {
+		e.Time = now()
+	}
+	extra := string(e.Extra)
+	if len(extra) > 16<<10 || (extra != "" && !json.Valid(e.Extra)) {
+		extra = ""
+	}
+	_, err := s.db.Exec(`INSERT INTO audit (time, user, ip, action, target, detail, result, reason, ua, owner, request_id, extra)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.Time, Clean(e.User, 80), Clean(e.IP, 64), Clean(e.Action, 64), Clean(e.Target, MaxField),
+		Clean(e.Detail, MaxField), Clean(e.Result, 16), Clean(e.Reason, 64), Clean(e.UA, MaxField),
+		Clean(e.Owner, 80), Clean(e.RequestID, 32), extra)
+	return err
 }
 
 // AuditQuery filters the audit log.
 type AuditQuery struct {
 	User   string
 	Action string
+	IP     string
+	Target string // part of the target
+	Result string
+	Since  int64 // unix time, 0 = any
+	Until  int64
 	Before int64 // ID; 0 = newest
 	Limit  int
 }
 
-// Audit returns events, newest first.
-func (s *Store) Audit(q AuditQuery) ([]Event, error) {
+func (q AuditQuery) where() (string, []any) {
 	where, args := []string{"1=1"}, []any{}
+	add := func(cond string, v any) { where, args = append(where, cond), append(args, v) }
 	if q.User != "" {
-		where, args = append(where, "user = ?"), append(args, q.User)
+		add("user = ?", q.User)
 	}
 	if q.Action != "" {
-		where, args = append(where, "action = ?"), append(args, q.Action)
+		add("action = ?", q.Action)
+	}
+	if q.IP != "" {
+		add("ip = ?", q.IP)
+	}
+	if q.Target != "" {
+		add("instr(target, ?) > 0", q.Target)
+	}
+	if q.Result != "" {
+		add("result = ?", q.Result)
+	}
+	if q.Since > 0 {
+		add("time >= ?", q.Since)
+	}
+	if q.Until > 0 {
+		add("time <= ?", q.Until)
 	}
 	if q.Before > 0 {
-		where, args = append(where, "id < ?"), append(args, q.Before)
+		add("id < ?", q.Before)
 	}
+	return strings.Join(where, " AND "), args
+}
+
+const auditColumns = `id, time, user, ip, action, target, detail, result, reason, ua, owner, request_id, extra`
+
+func scanEvent(rows *sql.Rows) (Event, error) {
+	var e Event
+	var extra string
+	err := rows.Scan(&e.ID, &e.Time, &e.User, &e.IP, &e.Action, &e.Target, &e.Detail, &e.Result, &e.Reason,
+		&e.UA, &e.Owner, &e.RequestID, &extra)
+	if extra != "" {
+		e.Extra = json.RawMessage(extra)
+	}
+	return e, err
+}
+
+// Audit returns events, newest first.
+func (s *Store) Audit(q AuditQuery) ([]Event, error) {
 	if q.Limit <= 0 || q.Limit > 500 {
 		q.Limit = 100
 	}
-	rows, err := s.db.Query(`SELECT id, time, user, ip, action, target, detail FROM audit WHERE `+
-		strings.Join(where, " AND ")+` ORDER BY id DESC LIMIT ?`, append(args, q.Limit)...)
+	where, args := q.where()
+	rows, err := s.db.Query(`SELECT `+auditColumns+` FROM audit WHERE `+where+` ORDER BY id DESC LIMIT ?`, append(args, q.Limit)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Event{}
 	for rows.Next() {
-		var e Event
-		if err := rows.Scan(&e.ID, &e.Time, &e.User, &e.IP, &e.Action, &e.Target, &e.Detail); err != nil {
+		e, err := scanEvent(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -683,8 +970,34 @@ func (s *Store) Audit(q AuditQuery) ([]Event, error) {
 	return out, rows.Err()
 }
 
-// PruneAudit deletes events older than the given age.
-func (s *Store) PruneAudit(age time.Duration) error {
-	_, err := s.db.Exec(`DELETE FROM audit WHERE time < ?`, now()-int64(age/time.Second))
-	return err
+// EachEvent calls fn for every matching event, oldest first, and stops at
+// fn's first error. Limit and Before are ignored.
+func (s *Store) EachEvent(q AuditQuery, fn func(Event) error) error {
+	q.Before = 0
+	where, args := q.where()
+	rows, err := s.db.Query(`SELECT `+auditColumns+` FROM audit WHERE `+where+` ORDER BY id`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return err
+		}
+		if err := fn(e); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// PruneAudit deletes events older than the given age and returns how many.
+func (s *Store) PruneAudit(age time.Duration) (int, error) {
+	res, err := s.db.Exec(`DELETE FROM audit WHERE time < ?`, now()-int64(age/time.Second))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }

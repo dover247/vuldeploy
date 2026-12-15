@@ -11,13 +11,18 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dover247/vuldeploy/internal/catalog"
 	"github.com/dover247/vuldeploy/internal/compose"
@@ -38,24 +43,25 @@ var Version = "dev"
 // Cookie holds the session token.
 const Cookie = "vuldeploy_session"
 
-// Failed logins allowed per address within lockoutWindow.
-const (
-	maxFailures   = 10
-	lockoutWindow = 5 * time.Minute
-	maxBody       = 256 << 10
-)
+const maxBody = 256 << 10
 
 var securityHeaders = map[string]string{
 	"X-Content-Type-Options": "nosniff",
 	// Not "no-referrer": with it browsers send "Origin: null" on POSTs,
 	// which the cross-origin check must refuse.
-	"Referrer-Policy": "same-origin",
-	"X-Frame-Options": "DENY",
-	"Cache-Control":   "no-store",
+	"Referrer-Policy":              "same-origin",
+	"X-Frame-Options":              "DENY",
+	"Cache-Control":                "no-store",
+	"Permissions-Policy":           "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()",
+	"Cross-Origin-Opener-Policy":   "same-origin",
+	"Cross-Origin-Resource-Policy": "same-origin",
 }
 
 const pageCSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; " +
 	"base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+// jsonCSP is for API responses, which are never rendered.
+const jsonCSP = "default-src 'none'; frame-ancestors 'none'"
 
 // Server is the web platform.
 type Server struct {
@@ -63,41 +69,67 @@ type Server struct {
 	E    *lab.Engine
 	DB   *store.Store
 	Jobs *jobs.Runner
-	Log  *log.Logger
 
 	mu         sync.Mutex
-	failures   map[string][]time.Time
-	setupUntil time.Time  // the first admin can be created until then
-	setupMu    sync.Mutex // serializes creating the first admin
+	lastEvent  map[string]time.Time // rate limit of noisy events
+	setupUntil time.Time            // the first admin can be created until then
+	setupMu    sync.Mutex           // serializes creating the first admin
+	lock       *lockout
+	bcrypt     chan struct{} // password checks running
+	redactRe   *regexp.Regexp
+	redactTo   map[string]string
+	evMu       sync.Mutex
+	events     *slog.Logger
 	mux        *http.ServeMux
 }
 
 // New builds a server.
 func New(s *config.Settings, e *lab.Engine, db *store.Store) *Server {
 	srv := &Server{S: s, E: e, DB: db, Jobs: jobs.NewRunner(s.Jobs),
-		Log: log.New(os.Stderr, "", log.LstdFlags), failures: map[string][]time.Time{},
+		lastEvent: map[string]time.Time{}, lock: &lockout{m: map[string]*counter{}},
+		bcrypt: make(chan struct{}, max(1, runtime.NumCPU())),
 	}
+	srv.redactRe, srv.redactTo = redactor(s)
+	srv.Jobs.OnFinish = srv.jobFinished
 	if n, err := db.CountUsers(); err == nil && n == 0 {
 		srv.setupUntil = time.Now().Add(SetupWindow)
+		srv.event(nil, Event{Name: "setup.window_open", Detail: map[string]any{"minutes": int(SetupWindow / time.Minute)}})
 	}
 	srv.routes()
 	return srv
 }
 
 // Handler returns the HTTP handler.
-func (s *Server) Handler() http.Handler { return s.mux }
+func (s *Server) Handler() http.Handler {
+	hsts := strings.HasPrefix(strings.ToLower(s.S.PublicURL), "https://")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setHeaders(w)
+		if hsts {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		s.mux.ServeHTTP(w, withRequestInfo(r, w))
+	})
+}
 
 // Run serves until ctx is cancelled.
 func (s *Server) Run(ctx context.Context, listen string) error {
-	hs := &http.Server{Addr: listen, Handler: s.mux, ReadHeaderTimeout: 10 * time.Second,
-		ErrorLog: log.New(io.Discard, "", 0)}
+	// No WriteTimeout: the audit export streams for as long as it needs.
+	hs := &http.Server{Addr: listen, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return lab.Errorf("cannot listen on %s: %v", listen, err)
 	}
+	s.event(nil, Event{Name: "server.start", Detail: map[string]any{
+		"version": Version, "listen": listen, "public_url": s.S.PublicURL, "network": s.S.Network,
+		"user_max_labs": s.S.UserMaxLabs, "user_memory": s.S.UserMemory, "lab_ttl": s.S.LabTTL.String(),
+		"egress": s.S.Egress, "user_risky_envs": s.S.UserRiskyEnvs, "session_idle": s.S.SessionIdle.String(),
+		"audit_retention": s.S.AuditRetention.String(), "setup_open": s.SetupOpen(),
+	}})
 	go s.background(ctx)
 	go func() {
 		<-ctx.Done()
+		s.event(nil, Event{Name: "server.stop"})
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = hs.Shutdown(shutdown)
@@ -119,6 +151,7 @@ func setHeaders(w http.ResponseWriter) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	setHeaders(w)
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Security-Policy", jsonCSP)
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -127,24 +160,80 @@ func writeErr(w http.ResponseWriter, status int, format string, args ...any) {
 	writeJSON(w, status, map[string]string{"error": fmt.Sprintf(format, args...)})
 }
 
-// fail maps an error to a status code.
-func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
+// redactor matches the host paths non-admins must not see: the state and
+// Vulhub directories and the home directory.
+func redactor(s *config.Settings) (*regexp.Regexp, map[string]string) {
+	to := map[string]string{}
+	for path, name := range map[string]string{s.StateDir: "<state>", s.VulhubDir: "<vulhub>", os.Getenv("HOME"): "~"} {
+		path = strings.TrimRight(path, "/")
+		if len(path) > 1 {
+			to[path] = name
+		}
+	}
+	if len(to) == 0 {
+		return nil, nil
+	}
+	paths := make([]string, 0, len(to))
+	for p := range to {
+		paths = append(paths, p)
+	}
+	sort.Slice(paths, func(i, j int) bool { return len(paths[i]) > len(paths[j]) }) // longest first
+	for i, p := range paths {
+		paths[i] = regexp.QuoteMeta(p)
+	}
+	return regexp.MustCompile(`(` + strings.Join(paths, "|") + `)([^\w.-]|$)`), to
+}
+
+// redact hides host paths in text shown to non-admins.
+func (s *Server) redact(text string) string {
+	if s.redactRe == nil {
+		return text
+	}
+	return s.redactRe.ReplaceAllStringFunc(text, func(m string) string {
+		for p, name := range s.redactTo {
+			if rest, ok := strings.CutPrefix(m, p); ok && utf8.RuneCountInString(rest) <= 1 {
+				return name + rest
+			}
+		}
+		return m
+	})
+}
+
+// userFacing reports whether an error's text is meant for the user.
+func userFacing(err error) bool {
 	var ue *lab.UserError
 	var ce *catalog.Error
 	var co *compose.Error
 	var ie *store.InputError
+	return errors.As(err, &ue) || errors.As(err, &ce) || errors.As(err, &co) || errors.As(err, &ie)
+}
+
+// fail maps an error to a status code. Admins see Docker's and Vulhub's
+// errors; users get a request ID, and the details go to the server log.
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	u := userOf(r)
+	admin := u != nil && u.IsAdmin()
 	var de *docker.Error
 	var ve *vulhub.Error
 	switch {
-	case errors.As(err, &ue), errors.As(err, &ce), errors.As(err, &co), errors.As(err, &ie):
-		writeErr(w, http.StatusUnprocessableEntity, "%s", err.Error())
+	case userFacing(err):
+		msg := err.Error()
+		if !admin {
+			msg = s.redact(msg)
+		}
+		writeErr(w, http.StatusUnprocessableEntity, "%s", msg)
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
-	case errors.As(err, &de), errors.As(err, &ve):
+	case (errors.As(err, &de) || errors.As(err, &ve)) && admin:
 		writeErr(w, http.StatusBadGateway, "%s", err.Error())
 	default:
-		s.Log.Printf("error serving %s %s: %v", r.Method, r.URL.Path, err)
-		writeErr(w, http.StatusInternalServerError, "internal error; see the server log")
+		status := http.StatusInternalServerError
+		if de != nil || ve != nil {
+			status = http.StatusBadGateway
+		}
+		s.event(r, Event{Name: "http.error", Result: Failure, Reason: "internal_error", Level: slog.LevelError,
+			Status: status, Detail: map[string]any{"error": err.Error()}})
+		writeErr(w, status, "internal error (request %s)", requestID(r))
 	}
 }
 
@@ -170,6 +259,13 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+func (s *Server) csrfRejected(r *http.Request, reason string) {
+	if !s.rateLimited("csrf:"+clientIP(r)+":"+reason, 10*time.Second) {
+		s.event(r, Event{Name: "http.csrf_rejected", Result: Denied, Reason: reason, Status: http.StatusForbidden,
+			Detail: map[string]any{"origin": quoteRaw(r.Header.Get("Origin")), "sec_fetch_site": quoteRaw(r.Header.Get("Sec-Fetch-Site"))}})
+	}
+}
+
 // sameOrigin refuses cross-site POSTs. Browsers send Sec-Fetch-Site on
 // HTTPS and Origin on POSTs; a missing Origin means a non-browser client,
 // which has no cookie to abuse. "Origin: null" is refused.
@@ -181,7 +277,7 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 		return true
 	case "":
 	default:
-		s.Log.Printf("%s cross-origin %s refused: Sec-Fetch-Site %s", clientIP(r), r.Method, site)
+		s.csrfRejected(r, "sec_fetch_site")
 		return false
 	}
 	origin := r.Header.Get("Origin")
@@ -190,63 +286,10 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 	}
 	u, err := url.Parse(origin)
 	if err != nil || u.Host != r.Host {
-		s.Log.Printf("%s cross-origin %s refused: Origin %q, Host %q", clientIP(r), r.Method, origin, r.Host)
+		s.csrfRejected(r, "origin")
 		return false
 	}
 	return true
-}
-
-func (s *Server) lockedOut(ip string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cut := time.Now().Add(-lockoutWindow)
-	var recent []time.Time
-	for _, t := range s.failures[ip] {
-		if t.After(cut) {
-			recent = append(recent, t)
-		}
-	}
-	s.failures[ip] = recent
-	return len(recent) >= maxFailures
-}
-
-func (s *Server) loginFailed(ip string) {
-	s.mu.Lock()
-	s.failures[ip] = append(s.failures[ip], time.Now())
-	s.mu.Unlock()
-}
-
-func (s *Server) loginSucceeded(ip string) {
-	s.mu.Lock()
-	delete(s.failures, ip)
-	s.mu.Unlock()
-}
-
-// currentUser returns the logged-in user from the session cookie or HTTP
-// Basic credentials, or nil.
-func (s *Server) currentUser(r *http.Request) *store.User {
-	if name, pass, ok := r.BasicAuth(); ok {
-		ip := clientIP(r)
-		if s.lockedOut(ip) {
-			return nil
-		}
-		u, err := s.DB.Authenticate(name, pass)
-		if err != nil {
-			s.loginFailed(ip)
-			return nil
-		}
-		s.loginSucceeded(ip)
-		return u
-	}
-	c, err := r.Cookie(Cookie)
-	if err != nil {
-		return nil
-	}
-	u, err := s.DB.SessionUser(c.Value)
-	if err != nil {
-		return nil
-	}
-	return u
 }
 
 type handler func(w http.ResponseWriter, r *http.Request, u *store.User)
@@ -262,6 +305,7 @@ func (s *Server) auth(h handler) http.HandlerFunc {
 		}
 		// Pages of the lab port share this host: refuse their reads too.
 		if site := r.Header.Get("Sec-Fetch-Site"); site == "same-site" || site == "cross-site" {
+			s.csrfRejected(r, "sec_fetch_site")
 			writeErr(w, http.StatusForbidden, "cross-origin request")
 			return
 		}
@@ -277,6 +321,7 @@ func (s *Server) auth(h handler) http.HandlerFunc {
 func (s *Server) admin(h handler) http.HandlerFunc {
 	return s.auth(func(w http.ResponseWriter, r *http.Request, u *store.User) {
 		if !u.IsAdmin() {
+			s.event(r, Event{Name: "authz.denied", Result: Denied, Reason: "not_admin", Status: http.StatusForbidden})
 			writeErr(w, http.StatusForbidden, "admins only")
 			return
 		}
@@ -284,15 +329,7 @@ func (s *Server) admin(h handler) http.HandlerFunc {
 	})
 }
 
-func (s *Server) audit(r *http.Request, u *store.User, action, target, detail string) {
-	name := ""
-	if u != nil {
-		name = u.Username
-	}
-	s.DB.Log(name, clientIP(r), action, target, detail)
-}
-
-// Pages and login -----------------------------------------------------------
+// Pages -------------------------------------------------------------------------
 
 func (s *Server) routes() {
 	m := http.NewServeMux()
@@ -336,8 +373,12 @@ func (s *Server) serveStatic(w http.ResponseWriter, name, mode string) {
 	switch {
 	case strings.HasSuffix(name, ".html"):
 		kind = "text/html; charset=utf-8"
+		version := ""
+		if mode == "app" { // the version is no business of people who are not logged in
+			version = Version
+		}
 		data = []byte(strings.ReplaceAll(string(data), "{{MODE}}", mode))
-		data = []byte(strings.ReplaceAll(string(data), "{{VERSION}}", Version))
+		data = []byte(strings.ReplaceAll(string(data), "{{VERSION}}", version))
 	case strings.HasSuffix(name, ".js"):
 		kind = "text/javascript; charset=utf-8"
 	case strings.HasSuffix(name, ".css"):
@@ -362,54 +403,4 @@ func redirect(w http.ResponseWriter, location string) {
 	setHeaders(w)
 	w.Header().Set("Location", location)
 	w.WriteHeader(http.StatusSeeOther)
-}
-
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	if !s.sameOrigin(r) {
-		writeErr(w, http.StatusForbidden, "cross-origin request")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-	if err := r.ParseForm(); err != nil {
-		redirect(w, "/?login=failed")
-		return
-	}
-	ip := clientIP(r)
-	if s.lockedOut(ip) {
-		redirect(w, "/?login=locked")
-		return
-	}
-	name := strings.ToLower(strings.TrimSpace(r.PostForm.Get("username")))
-	u, err := s.DB.Authenticate(name, r.PostForm.Get("password"))
-	if err != nil {
-		s.loginFailed(ip)
-		s.DB.Log(name, ip, "login-failed", "", "")
-		time.Sleep(time.Second)
-		redirect(w, "/?login=failed")
-		return
-	}
-	s.loginSucceeded(ip)
-	token, err := s.DB.CreateSession(u.ID, ip, r.UserAgent())
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	s.DB.Log(u.Username, ip, "login", "", "")
-	http.SetCookie(w, &http.Cookie{Name: Cookie, Value: token, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, MaxAge: int(store.SessionTTL / time.Second),
-		Secure: r.TLS != nil})
-	redirect(w, "/")
-}
-
-func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
-	if !s.sameOrigin(r) {
-		writeErr(w, http.StatusForbidden, "cross-origin request")
-		return
-	}
-	if c, err := r.Cookie(Cookie); err == nil {
-		_ = s.DB.DeleteSession(c.Value)
-	}
-	http.SetCookie(w, &http.Cookie{Name: Cookie, Value: "", Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, MaxAge: -1})
-	redirect(w, "/")
 }

@@ -594,7 +594,8 @@ function labCard(l, { owner = false } = {}) {
       owner ? h("span", { class: "owner" }, avatar(l.owner || "admin"), l.owner || "admin") : null,
       l.hidden ? pill("mystery", "mystery") : [l.id ? h("span", { class: "env-id" }, `#${l.id}`) : null, cveChips(l.cves)],
       l.state !== "running" ? pill(l.state, st) : null,
-      l.solved ? pill("solved") : null),
+      l.solved ? pill("solved") : null,
+      isAdmin() && l.egress ? pill("egress") : null),
     h("div", { class: "endpoints" }, endpoints),
     h("div", { class: "lab-foot" },
       l.state !== "running" ? act("start", "Start", "play") : act("stop", "Stop", "stop"),
@@ -1203,7 +1204,16 @@ async function viewUsers() {
           if (p && await attempt(() => api(`/api/admin/users/${u.id}/password`, { method: "POST", body: { password: p } }))) { toast("Password set", "ok"); copy(`${u.username} / ${p}`, "Copied the login"); }
         }, { cls: "ghost sm", ic: "key" }),
         self ? null : btn(u.role === "admin" ? "Make user" : "Make admin", () => patch({ role: u.role === "admin" ? "user" : "admin" }, "Role changed"), { cls: "ghost sm" }),
-        self ? null : btn(u.disabled ? "Enable" : "Disable", () => patch({ disabled: !u.disabled }, u.disabled ? "Enabled" : "Disabled"), { cls: "ghost sm" }),
+        self ? null : btn(u.disabled ? "Enable" : "Disable", async () => {
+          if (!u.disabled && !await ask({ title: `Disable ${u.username}?`, text: "They are signed out and their jobs are cancelled. Their labs keep running: use Contain to stop them too.", ok: "Disable", danger: true })) return;
+          patch({ disabled: !u.disabled }, u.disabled ? "Enabled" : "Disabled");
+        }, { cls: "ghost sm" }),
+        btn("Sessions", () => userSessions(u), { cls: "ghost sm", ic: "logout" }),
+        self ? null : btn("Contain", async () => {
+          if (!await ask({ title: `Contain ${u.username}?`, text: "This disables the account, signs them out everywhere, cancels their jobs and stops their labs.", ok: "Contain", danger: true, ic: "alert" })) return;
+          const r = await attempt(() => api(`/api/admin/users/${u.id}/contain`, { method: "POST" }));
+          if (r) { toast(`Contained ${u.username}`, r.error ? "bad" : "ok", r.error || `${r.sessions} session(s) ended · ${r.jobs} job(s) cancelled · ${r.labs} lab(s) stopping`); if (r.job) watchJob(r.job); route(); }
+        }, { cls: "danger ghost sm", ic: "alert" }),
         self ? null : btn(null, async () => {
           if (!await ask({ title: `Delete ${u.username}?`, text: u.labs && u.role !== "admin" ? `Their ${u.labs} lab(s) and range are removed too.` : "Their progress and notes are deleted.", ok: "Delete", danger: true, ic: "trash" })) return;
           if (await attempt(() => api(`/api/admin/users/${u.id}`, { method: "DELETE" }))) { toast(`Deleted ${u.username}`, "ok"); refreshJobsBadge(); route(); }
@@ -1219,6 +1229,20 @@ async function viewUsers() {
       h("div", { class: "actions" }, h("button", { class: "btn primary", type: "submit" }, icon("plus"), "Create user"),
         h("span", { class: "muted small" }, "Users get their own range, cannot give labs internet access, and their labs expire."))),
     section("Accounts", table(["User", "Role", "Range", "Labs", "Quota", "Last login", ""], rows)));
+}
+
+async function userSessions(u) {
+  const draw = async () => {
+    const list = await attempt(() => api(`/api/admin/users/${u.id}/sessions`));
+    if (!list) return;
+    modal(`Sessions · ${u.username}`, table(["Signed in", "Last seen", "IP", "Browser", ""], list.map(x => h("tr", {},
+      h("td", { class: "tight" }, when(x.created)), h("td", { class: "tight", title: when(x.last_seen) }, ago(x.last_seen)),
+      h("td", { class: "mono small tight" }, x.ip || "-"), h("td", { class: "muted small" }, x.agent || "-"),
+      h("td", { class: "actions" }, btn("Revoke", async () => {
+        if (await attempt(() => api(`/api/admin/users/${u.id}/sessions/${x.id}`, { method: "DELETE" }))) { toast("Session revoked", "ok"); draw(); }
+      }, { cls: "danger ghost sm" })))), "No active sessions."));
+  };
+  draw();
 }
 
 function editQuota(u, patch) {
@@ -1271,27 +1295,44 @@ async function viewRanges() {
 
 async function viewAudit() {
   const user = h("input", { placeholder: "User", "aria-label": "User" });
-  const action = h("input", { placeholder: "Action (deploy, login, …)", "aria-label": "Action" });
+  const action = h("input", { placeholder: "Event (lab.deploy, auth.login, …)", "aria-label": "Event" });
+  const ip = h("input", { placeholder: "IP", "aria-label": "IP" });
+  const result = h("select", { "aria-label": "Result" }, h("option", { value: "" }, "Any result"),
+    ...["success", "failure", "denied"].map(v => h("option", { value: v }, v)));
+  const since = h("input", { type: "datetime-local", "aria-label": "Since", title: "Since" });
+  const until = h("input", { type: "datetime-local", "aria-label": "Until", title: "Until" });
   const holder = h("div", {});
   let events = [];
+  const filters = () => {
+    const q = new URLSearchParams();
+    for (const [k, el] of [["user", user], ["action", action], ["ip", ip], ["result", result]]) if (el.value.trim()) q.set(k, el.value.trim());
+    for (const [k, el] of [["since", since], ["until", until]]) if (el.value) q.set(k, Math.floor(new Date(el.value).getTime() / 1000));
+    return q;
+  };
+  const exportLog = () => {
+    const q = filters(); q.set("format", "jsonl");
+    const a = h("a", { href: "/api/admin/audit/export?" + q, download: "" });
+    document.body.append(a); a.click(); a.remove();
+  };
   const load = async more => {
-    const q = new URLSearchParams({ limit: "100" });
-    if (user.value) q.set("user", user.value.trim());
-    if (action.value) q.set("action", action.value.trim());
+    const q = filters();
+    q.set("limit", "100");
     if (more && events.length) q.set("before", events[events.length - 1].id);
     const page = await attempt(() => api("/api/admin/audit?" + q));
     if (!page) return;
     events = more ? events.concat(page) : page;
-    const tone = a => /fail|refus|lock/.test(a) ? "bad" : /deploy|create|login$/.test(a) ? "ok" : /down|delete|destroy|expire|prune/.test(a) ? "warn" : "";
-    put(holder, table(["Time", "User", "IP", "Action", "Target", "Detail"], events.map(e => h("tr", {},
+    const tone = e => e.result === "failure" || e.result === "denied" || /fail|refus|lock/.test(e.action) ? "bad"
+      : /deploy|create|login$/.test(e.action) ? "ok" : /remove|delete|destroy|expire|prune|contain|disable/.test(e.action) ? "warn" : "";
+    put(holder, table(["Time", "User", "IP", "Event", "Target", "Detail"], events.map(e => h("tr", {},
       h("td", { title: ago(e.time), class: "tight" }, when(e.time)), h("td", { class: "tight" }, e.user), h("td", { class: "mono small tight" }, e.ip || "-"),
-      h("td", { class: "tight" }, pill(e.action, tone(e.action))), h("td", {}, e.target || "-"),
+      h("td", { class: "tight" }, pill(e.action, tone(e))), h("td", {}, e.target || "-"),
       h("td", { class: "muted small" }, e.detail || ""))), "No events."),
       page.length >= 100 ? h("div", { class: "pager" }, btn("Older events", () => load(true), { cls: "sm", ic: "down" })) : null);
   };
   setTitle("Audit log", "Who did what, and when");
   setView(h("form", { class: "filters", onsubmit: ev => { ev.preventDefault(); load(false); } },
-    user, action, h("button", { class: "btn", type: "submit" }, icon("search"), "Filter")), holder);
+    user, action, ip, result, since, until, h("button", { class: "btn", type: "submit" }, icon("search"), "Filter"),
+    btn("Export", exportLog, { ic: "download", title: "Download the matching events as JSON lines" })), holder);
   load(false);
 }
 

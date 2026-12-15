@@ -5,7 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -28,6 +31,10 @@ import (
 )
 
 var imageName = regexp.MustCompile(`(?i)^[\w.-]+\.(png|jpe?g|gif|webp|svg)$`)
+
+// MaxUserJobs is how many jobs a user (not an admin) may have queued or
+// running at once.
+const MaxUserJobs = 5
 
 func (s *Server) apiRoutes(m *http.ServeMux) {
 	// Everyone.
@@ -59,8 +66,12 @@ func (s *Server) apiRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/admin/users", s.admin(s.apiCreateUser))
 	m.HandleFunc("PATCH /api/admin/users/{id}", s.admin(s.apiUpdateUser))
 	m.HandleFunc("POST /api/admin/users/{id}/password", s.admin(s.apiResetPassword))
+	m.HandleFunc("POST /api/admin/users/{id}/contain", s.admin(s.apiContain))
+	m.HandleFunc("GET /api/admin/users/{id}/sessions", s.admin(s.apiUserSessions))
+	m.HandleFunc("DELETE /api/admin/users/{id}/sessions/{sid}", s.admin(s.apiRevokeSession))
 	m.HandleFunc("DELETE /api/admin/users/{id}", s.admin(s.apiDeleteUser))
 	m.HandleFunc("GET /api/admin/audit", s.admin(s.apiAudit))
+	m.HandleFunc("GET /api/admin/audit/export", s.admin(s.apiAuditExport))
 	m.HandleFunc("GET /api/admin/settings", s.admin(s.apiSettings))
 }
 
@@ -321,11 +332,11 @@ func (s *Server) apiSetProgress(w http.ResponseWriter, r *http.Request, u *store
 		return
 	}
 	if body.Solved != nil {
-		action := "unsolve"
+		name := "progress.unsolve"
 		if *body.Solved {
-			action = "solve"
+			name = "progress.solve"
 		}
-		s.audit(r, u, action, fmt.Sprintf("[%d] %s", env.ID, env.Path), "")
+		s.event(r, Event{Name: name, Target: fmt.Sprintf("[%d] %s", env.ID, env.Path), Env: env.Path})
 	}
 	progress, _ := s.DB.ProgressFor(u.ID)
 	writeJSON(w, 200, progress[env.Path])
@@ -399,6 +410,20 @@ func nonNil[T any](s []T) []T {
 	return s
 }
 
+// historyItem is an event of the user's own history.
+type historyItem struct {
+	ID     int64  `json:"id"`
+	Time   int64  `json:"time"`
+	IP     string `json:"ip"`
+	Action string `json:"action"`
+	Target string `json:"target"`
+	Detail string `json:"detail"`
+	Result string `json:"result"`
+}
+
+// secretDetail are events whose detail could give a hidden lab away.
+var secretDetail = map[string]bool{"lab.deploy_hidden": true, "deploy-hidden": true, "job.error": true, "http.error": true}
+
 func (s *Server) apiHistory(w http.ResponseWriter, r *http.Request, u *store.User) {
 	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 	events, err := s.DB.Audit(store.AuditQuery{User: u.Username, Before: before, Limit: 100})
@@ -406,7 +431,21 @@ func (s *Server) apiHistory(w http.ResponseWriter, r *http.Request, u *store.Use
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, 200, events)
+	out := make([]historyItem, 0, len(events))
+	for _, e := range events {
+		it := historyItem{e.ID, e.Time, e.IP, e.Action, e.Target, e.Detail, e.Result}
+		if !u.IsAdmin() {
+			var extra struct {
+				Hidden bool `json:"hidden"`
+			}
+			_ = json.Unmarshal(e.Extra, &extra)
+			if secretDetail[e.Action] || extra.Hidden {
+				it.Detail = ""
+			}
+		}
+		out = append(out, it)
+	}
+	writeJSON(w, 200, out)
 }
 
 // Labs ------------------------------------------------------------------------
@@ -420,13 +459,30 @@ func (s *Server) apiLabs(w http.ResponseWriter, r *http.Request, u *store.User) 
 	writeJSON(w, 200, views)
 }
 
+// denied records a refused access to a lab or job. The reason tells a lab
+// that is someone else's from one that does not exist; the response never
+// does.
+func (s *Server) denied(r *http.Request, reason, target string, l *lab.Lab) {
+	e := Event{Name: "authz.denied", Result: Denied, Reason: reason, Target: quoteRaw(target)}
+	if l != nil {
+		e.Target, e.Owner, e.Network, e.Lab, e.CrossUser = l.Label(), s.OwnerOf(l), l.Network, l.Project, true
+	}
+	s.event(r, e)
+}
+
 // labFromPath returns the lab named in the URL if u may manage it.
 func (s *Server) labFromPath(r *http.Request, u *store.User) (*lab.Lab, error) {
-	l, err := s.E.LabByProject(r.Context(), r.PathValue("project"))
+	project := r.PathValue("project")
+	l, err := s.E.LabByProject(r.Context(), project)
 	if err != nil {
 		return nil, err
 	}
-	if l == nil || !s.canManage(u, l) {
+	switch {
+	case l == nil:
+		s.denied(r, "no_such_lab", project, nil)
+		return nil, store.ErrNotFound
+	case !s.canManage(u, l):
+		s.denied(r, "not_owner", project, l)
 		return nil, store.ErrNotFound
 	}
 	return l, nil
@@ -443,7 +499,11 @@ func (s *Server) apiLogs(w http.ResponseWriter, r *http.Request, u *store.User) 
 		tail = 200
 	}
 	tail = min(tail, 5000)
+	secret := l.Hidden && !u.IsAdmin()
 	action := []string{"logs", "--no-color", "--tail", strconv.Itoa(tail)}
+	if secret {
+		action = append(action, "--no-log-prefix") // the prefix names the service
+	}
 	if svc := r.URL.Query().Get("service"); svc != "" && !l.Hidden {
 		found := false
 		for _, c := range l.Containers {
@@ -457,9 +517,19 @@ func (s *Server) apiLogs(w http.ResponseWriter, r *http.Request, u *store.User) 
 	}
 	var buf strings.Builder
 	if _, err := docker.ComposeRun(r.Context(), &buf, l.Project, action...); err != nil {
-		buf.WriteString("\n" + err.Error())
+		if secret {
+			s.event(r, Event{Name: "lab.logs", Result: Failure, Target: l.Label(), Lab: l.Project, Hidden: true,
+				Detail: map[string]any{"error": err.Error()}})
+			buf.WriteString(fmt.Sprintf("\ncould not read the logs (request %s)", requestID(r)))
+		} else {
+			buf.WriteString("\n" + err.Error())
+		}
 	}
-	writeJSON(w, 200, map[string]string{"text": buf.String()})
+	text := buf.String()
+	if !u.IsAdmin() {
+		text = s.redact(text)
+	}
+	writeJSON(w, 200, map[string]string{"text": text})
 }
 
 func (s *Server) apiReveal(w http.ResponseWriter, r *http.Request, u *store.User) {
@@ -468,13 +538,17 @@ func (s *Server) apiReveal(w http.ResponseWriter, r *http.Request, u *store.User
 		s.fail(w, r, err)
 		return
 	}
-	s.audit(r, u, "reveal", l.Alias, l.Path)
+	s.event(r, Event{Name: "lab.reveal", Target: l.Alias, Lab: l.Project, Network: l.Network, Owner: s.OwnerOf(l),
+		CrossUser: !s.mine(u, l), Env: l.Path, Detail: map[string]any{"env": l.Path}})
 	out := map[string]any{"alias": l.Alias, "path": l.Path}
 	if l.Env != nil {
 		out["environment"] = l.Env
 	}
 	writeJSON(w, 200, out)
 }
+
+// mine reports whether a lab is on u's own range.
+func (s *Server) mine(u *store.User, l *lab.Lab) bool { return l.Network == s.RangeOf(u).Network }
 
 func (s *Server) apiExtend(w http.ResponseWriter, r *http.Request, u *store.User) {
 	l, err := s.labFromPath(r, u)
@@ -490,14 +564,11 @@ func (s *Server) apiExtend(w http.ResponseWriter, r *http.Request, u *store.User
 		s.fail(w, r, err)
 		return
 	}
-	metas, _ := s.DB.LabMetas()
-	if metas[l.Project] == nil {
-		_ = s.DB.RecordLab(l.Project, 0, l.Path, 0)
-	}
 	var expires *int64
 	switch {
 	case body.Never:
 		if !u.IsAdmin() {
+			s.denied(r, "extend_never", l.Project, l)
 			writeErr(w, 403, "only admins can remove the expiry")
 			return
 		}
@@ -519,6 +590,9 @@ func (s *Server) apiExtend(w http.ResponseWriter, r *http.Request, u *store.User
 		t := time.Now().Add(d).Unix()
 		expires = &t
 	}
+	if _, err := s.DB.Lab(l.Project); errors.Is(err, store.ErrNotFound) {
+		_ = s.DB.RecordLab(l.Project, 0, l.Path, 0)
+	}
 	if err := s.DB.SetExpiry(l.Project, expires); err != nil {
 		s.fail(w, r, err)
 		return
@@ -527,7 +601,7 @@ func (s *Server) apiExtend(w http.ResponseWriter, r *http.Request, u *store.User
 	if expires != nil {
 		detail = time.Unix(*expires, 0).UTC().Format(time.RFC3339)
 	}
-	s.audit(r, u, "extend", l.Label(), detail)
+	s.labEvent(r, u, "lab.extend", l, nil, map[string]any{"expires": detail})
 	writeJSON(w, 200, map[string]any{"expires": expires})
 }
 
@@ -552,7 +626,7 @@ func (s *Server) apiHosts(w http.ResponseWriter, r *http.Request, u *store.User)
 func (s *Server) apiResources(w http.ResponseWriter, r *http.Request, u *store.User) {
 	ctx := r.Context()
 	all := r.URL.Query().Get("all") == "1" && u.IsAdmin()
-	views, err := s.LabViews(ctx, u, all)
+	views, err := s.labViews(ctx, u, all) // real container names, to look up their stats
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -581,12 +655,16 @@ func (s *Server) apiResources(w http.ResponseWriter, r *http.Request, u *store.U
 	}
 	rows := []row{}
 	for _, v := range views {
-		for _, c := range v.Containers {
+		for i, c := range v.Containers {
 			st, ok := stats[c.Container]
 			if !ok {
 				continue
 			}
-			rows = append(rows, row{v.Project, v.Alias, v.Owner, c.Container, c.Service, st.CPUPerc, st.MemUsage, st.MemPerc})
+			name := c.Container
+			if v.Hidden && !u.IsAdmin() {
+				name = fmt.Sprintf("%s-%d", v.Alias, i+1)
+			}
+			rows = append(rows, row{v.Project, v.Alias, v.Owner, name, c.Service, st.CPUPerc, st.MemUsage, st.MemPerc})
 		}
 	}
 	total, avail := HostMemory()
@@ -624,24 +702,36 @@ func (s *Server) apiAction(w http.ResponseWriter, r *http.Request, u *store.User
 		s.fail(w, r, err)
 		return
 	}
-	job, err := s.Jobs.Submit(u.ID, u.Username, title, fn)
-	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, "%s", err.Error())
-		return
+	job, ok := s.submit(w, r, u, title, fn)
+	if ok {
+		writeJSON(w, http.StatusAccepted, job)
 	}
-	writeJSON(w, http.StatusAccepted, job)
+}
+
+// minMemory is Docker's smallest memory limit; "0" would remove the limit.
+const minMemory = 6 << 20
+
+func checkMemory(v string) error {
+	if !config.ValidMemory(v) {
+		return lab.Errorf("invalid memory size %q; use e.g. 512m or 2g", v)
+	}
+	if config.MemoryBytes(v) < minMemory {
+		return lab.Errorf("memory must be at least 6m")
+	}
+	return nil
 }
 
 // action validates a request and returns the job to run.
 func (s *Server) action(r *http.Request, u *store.User, name string, b actionBody) (string, jobs.Func, error) {
 	ctx := r.Context()
-	ip := clientIP(r)
 	rg := s.RangeOf(u)
 	quota := s.QuotaOf(u)
-	logEvent := func(action, target, detail string) { s.DB.Log(u.Username, ip, action, target, detail) }
 
 	deployOptions := func() (lab.Options, error) {
 		o := lab.Options{Egress: s.S.Egress, Memory: quota.Memory, ForceMemory: !u.IsAdmin()}
+		if !u.IsAdmin() {
+			o.PidsLimit, o.CPUs = s.S.UserPids, s.S.UserCPUs
+		}
 		if b.Egress != nil {
 			if !u.IsAdmin() && *b.Egress {
 				return o, lab.Errorf("only admins can give labs internet access")
@@ -652,10 +742,10 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 			o.Egress = false
 		}
 		if b.Memory != "" {
-			if !config.ValidMemory(b.Memory) {
-				return o, lab.Errorf("invalid memory size %q; use e.g. 512m or 2g", b.Memory)
+			if err := checkMemory(b.Memory); err != nil {
+				return o, err
 			}
-			if !u.IsAdmin() && config.MemoryBytes(b.Memory) > config.MemoryBytes(quota.Memory) && quota.Memory != "" {
+			if !u.IsAdmin() && quota.Memory != "" && config.MemoryBytes(b.Memory) > config.MemoryBytes(quota.Memory) {
 				return o, lab.Errorf("memory is limited to %s per container", quota.Memory)
 			}
 			o.Memory = b.Memory
@@ -680,7 +770,7 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 		if err != nil {
 			return "", nil, err
 		}
-		if err := s.memoryOK(u); err != nil {
+		if err := s.memoryOK(r, u); err != nil {
 			return "", nil, err
 		}
 		adding, err := s.newOnRange(ctx, rg, envs)
@@ -703,7 +793,10 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 				// Checked again here: other jobs may have added labs since the request.
 				err := s.roomFor(ctx, u, rg, env)
 				if err == nil {
-					err = s.deployOne(ctx, u, rg, env, o, false, out, logEvent)
+					err = s.deployOne(ctx, r, u, rg, env, o, false, out)
+				} else {
+					s.event(r, Event{Name: "lab.deploy", Result: Denied, Reason: "quota", Target: fmt.Sprintf("[%d] %s", env.ID, env.Path),
+						Env: env.Path, Network: rg.Network})
 				}
 				if err != nil {
 					failed++
@@ -717,7 +810,7 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 		}, nil
 
 	case "down", "stop", "start", "reset":
-		targets, err := s.targets(ctx, u, b)
+		targets, err := s.targets(r, u, b)
 		if err != nil {
 			return "", nil, err
 		}
@@ -733,6 +826,7 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 			}
 		}
 		verb := map[string]string{"down": "remove", "stop": "stop", "start": "start", "reset": "reset"}[name]
+		event := "lab." + verb
 		labels := make([]string, len(targets))
 		for i, l := range targets {
 			labels[i] = l.Label()
@@ -740,12 +834,17 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 		return verb + " " + strings.Join(labels, ", "), func(ctx context.Context, out *jobs.Output) error {
 			failed := 0
 			for _, l := range targets {
-				if err := s.labAction(ctx, u, name, l, b, out); err != nil {
+				err := s.labAction(ctx, r, u, name, l, b, out)
+				s.labEvent(r, u, event, l, err, nil)
+				if err != nil {
 					failed++
-					out.Printf("%s: %v", l.Label(), err)
+					if l.Hidden && !u.IsAdmin() && !userFacing(err) {
+						out.Printf("%s: failed (request %s)", l.Label(), requestID(r))
+					} else {
+						out.Printf("%s: %v", l.Label(), err)
+					}
 					continue
 				}
-				logEvent(name, l.Label(), "")
 				out.Printf("%s %s", map[string]string{"down": "removed", "stop": "stopped", "start": "started", "reset": "reset"}[name], l.Label())
 			}
 			if failed > 0 {
@@ -763,7 +862,7 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 		if err != nil {
 			return "", nil, err
 		}
-		if err := s.memoryOK(u); err != nil {
+		if err := s.memoryOK(r, u); err != nil {
 			return "", nil, err
 		}
 		if err := s.checkQuota(ctx, u, rg, count); err != nil {
@@ -774,7 +873,7 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 			title += " tagged " + b.Tag
 		}
 		return title, func(ctx context.Context, out *jobs.Output) error {
-			return s.random(ctx, u, rg, count, b.Tag, o, out, logEvent)
+			return s.random(ctx, r, u, rg, count, b.Tag, o, out)
 		}, nil
 
 	case "destroy":
@@ -784,24 +883,35 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 				return err
 			}
 			for _, l := range labs {
-				if err := s.E.Remove(ctx, l.Project, true, out); err != nil {
+				var w io.Writer = out
+				if l.Hidden && !u.IsAdmin() {
+					w = io.Discard
+				}
+				if err := s.E.Remove(ctx, l.Project, true, w); err != nil {
+					s.event(r, Event{Name: "range.destroy", Result: Failure, Target: rg.Network, Network: rg.Network,
+						Detail: map[string]any{"error": err.Error()}})
 					return err
 				}
 				_ = s.DB.ForgetLab(l.Project)
 				out.Printf("removed %s", l.Label())
 			}
-			logEvent("destroy", rg.Network, fmt.Sprintf("%d lab(s)", len(labs)))
+			s.event(r, Event{Name: "range.destroy", Target: rg.Network, Network: rg.Network, Detail: map[string]any{"labs": len(labs)}})
 			return nil
 		}, nil
 	}
 
 	if !u.IsAdmin() {
+		reason := "admin_only_action"
+		if !slices.Contains([]string{"update", "pull", "prune"}, name) {
+			reason = "no_such_action"
+		}
+		s.event(r, Event{Name: "authz.denied", Result: Denied, Reason: reason, Target: quoteRaw(name)})
 		return "", nil, store.ErrNotFound
 	}
 	switch name {
 	case "update":
 		return map[bool]string{true: "check for Vulhub updates", false: "update Vulhub"}[b.Check],
-			func(ctx context.Context, out *jobs.Output) error { return s.update(ctx, b.Check, out, logEvent) }, nil
+			func(ctx context.Context, out *jobs.Output) error { return s.update(ctx, r, b.Check, out) }, nil
 	case "pull":
 		cat, err := s.E.Catalog()
 		if err != nil {
@@ -812,23 +922,28 @@ func (s *Server) action(r *http.Request, u *store.User, name string, b actionBod
 			return "", nil, err
 		}
 		return fmt.Sprintf("pull images for %d environment(s)", len(envs)), func(ctx context.Context, out *jobs.Output) error {
-			failed := 0
+			var failed []string
 			for _, env := range envs {
 				out.Printf("pulling [%d] %s", env.ID, env.Path)
 				if err := docker.ComposePull(ctx, out, cat.ComposeFile(env)); err != nil {
-					failed++
+					failed = append(failed, env.Path)
 					out.Printf("[%d] %s: %v", env.ID, env.Path, err)
 				}
 			}
-			logEvent("pull", fmt.Sprintf("%d environment(s)", len(envs)), "")
-			if failed > 0 {
-				return fmt.Errorf("%d of %d failed", failed, len(envs))
+			e := Event{Name: "images.pull", Target: fmt.Sprintf("%d environment(s)", len(envs)),
+				Detail: map[string]any{"ok": len(envs) - len(failed), "failed": len(failed)}}
+			if len(failed) > 0 {
+				e.Result, e.Detail["failed_envs"] = Failure, failed
+			}
+			s.event(r, e)
+			if len(failed) > 0 {
+				return fmt.Errorf("%d of %d failed", len(failed), len(envs))
 			}
 			return nil
 		}, nil
 	case "prune":
 		return map[bool]string{true: "list unused images", false: "prune unused images"}[b.DryRun],
-			func(ctx context.Context, out *jobs.Output) error { return s.prune(ctx, b.DryRun, out, logEvent) }, nil
+			func(ctx context.Context, out *jobs.Output) error { return s.prune(ctx, r, b.DryRun, out) }, nil
 	}
 	return "", nil, store.ErrNotFound
 }
@@ -888,13 +1003,45 @@ func (s *Server) roomFor(ctx context.Context, u *store.User, rg lab.Range, env *
 	return s.checkQuota(ctx, u, rg, adding)
 }
 
+// labEvent records an action on a lab; err nil means it worked.
+func (s *Server) labEvent(r *http.Request, u *store.User, name string, l *lab.Lab, err error, detail map[string]any) {
+	e := Event{Name: name, Target: l.Label(), Lab: l.Project, Network: l.Network, Owner: s.OwnerOf(l),
+		CrossUser: !s.mine(u, l), Env: l.Path, Hidden: l.Hidden, Detail: detail}
+	if err != nil {
+		if e.Detail == nil {
+			e.Detail = map[string]any{}
+		}
+		e.Result, e.Detail["error"] = Failure, err.Error()
+	}
+	s.event(r, e)
+}
+
 // deployOne checks and deploys one environment and records it.
-func (s *Server) deployOne(ctx context.Context, u *store.User, rg lab.Range, env *catalog.Environment,
-	o lab.Options, hidden bool, out *jobs.Output, logEvent func(string, string, string)) error {
+func (s *Server) deployOne(ctx context.Context, r *http.Request, u *store.User, rg lab.Range, env *catalog.Environment,
+	o lab.Options, hidden bool, out *jobs.Output) (err error) {
 	q := s.QuotaOf(u)
-	if !q.Risky {
-		warnings, err := s.E.Warnings(ctx, env)
+	alias := o.Alias
+	if alias == "" {
+		alias = env.Alias
+	}
+	var warnings []string
+	defer func() {
+		e := Event{Name: "lab.deploy", Target: fmt.Sprintf("[%d] %s", env.ID, env.Path), Lab: rg.Project(alias),
+			Network: rg.Network, Env: env.Path, Owner: rg.Owner,
+			Detail: map[string]any{"egress": o.Egress, "memory": o.Memory, "hidden": hidden}}
+		if len(warnings) > 0 {
+			e.Detail["risky"] = warnings
+		}
+		if hidden {
+			e.Name, e.Target, e.Hidden = "lab.deploy_hidden", alias, true
+		}
 		if err != nil {
+			e.Result, e.Detail["error"] = Failure, err.Error()
+		}
+		s.event(r, e)
+	}()
+	if !q.Risky {
+		if warnings, err = s.E.Warnings(ctx, env); err != nil {
 			return err
 		}
 		if len(warnings) > 0 {
@@ -911,7 +1058,13 @@ func (s *Server) deployOne(ctx context.Context, u *store.User, rg lab.Range, env
 		out.Printf("deploying [%d] %s", env.ID, env.Path)
 	}
 	o.Hidden = hidden
-	warnings, err := s.E.Deploy(ctx, rg, env, o, out)
+	// Compose's output names the images and services of a hidden lab.
+	var w io.Writer = out
+	if hidden && !u.IsAdmin() {
+		w = io.Discard
+	}
+	warnings, err = s.E.Deploy(ctx, rg, env, o, w)
+	meta := store.LabMeta{Project: rg.Project(alias), EnvPath: env.Path, OwnerName: u.Username, Egress: o.Egress, Risky: len(warnings) > 0}
 	if err != nil {
 		if hidden {
 			_ = s.E.Remove(context.WithoutCancel(ctx), rg.Project(o.Alias), true, nil)
@@ -919,38 +1072,30 @@ func (s *Server) deployOne(ctx context.Context, u *store.User, rg lab.Range, env
 		}
 		// What did start stays, so its logs can be read; record it so it
 		// still expires and counts towards the limit.
-		alias := o.Alias
-		if alias == "" {
-			alias = env.Alias
-		}
 		if cs, _ := docker.Containers(ctx, compose.LabelProject+"="+rg.Project(alias)); len(cs) > 0 {
-			_ = s.DB.RecordLab(rg.Project(alias), u.ID, env.Path, q.TTL)
+			_ = s.DB.RecordDeploy(meta, u.ID, q.TTL)
 			out.Printf("[%d] the lab is on the dashboard: read its logs there, then reset or remove it", env.ID)
 		}
 		return err
 	}
-	for _, w := range warnings {
-		out.Printf("warning: %s", w)
+	if !hidden {
+		for _, w := range warnings {
+			out.Printf("warning: %s", w)
+		}
 	}
-	alias := o.Alias
-	if alias == "" {
-		alias = env.Alias
-	}
-	if err := s.DB.RecordLab(rg.Project(alias), u.ID, env.Path, q.TTL); err != nil {
+	if err := s.DB.RecordDeploy(meta, u.ID, q.TTL); err != nil {
 		return err
 	}
 	_ = s.DB.CountDeploy(u.ID, env.Path)
-	if hidden {
-		logEvent("deploy-hidden", alias, env.Path)
-	} else {
-		logEvent("deploy", fmt.Sprintf("[%d] %s", env.ID, env.Path), "")
+	if !hidden {
 		out.Printf("deployed [%d] %s as %s", env.ID, env.Path, alias)
 	}
 	return nil
 }
 
 // targets resolves the labs named in a request that u may manage.
-func (s *Server) targets(ctx context.Context, u *store.User, b actionBody) ([]*lab.Lab, error) {
+func (s *Server) targets(r *http.Request, u *store.User, b actionBody) ([]*lab.Lab, error) {
+	ctx := r.Context()
 	rg := s.RangeOf(u)
 	if b.All {
 		return s.E.Labs(ctx, rg.Network)
@@ -965,7 +1110,12 @@ func (s *Server) targets(ctx context.Context, u *store.User, b actionBody) ([]*l
 	var out []*lab.Lab
 	for _, name := range b.Labs {
 		i := slices.IndexFunc(all, func(l *lab.Lab) bool { return l.Project == name })
-		if i < 0 || !s.canManage(u, all[i]) {
+		switch {
+		case i < 0:
+			s.denied(r, "no_such_lab", name, nil)
+			return nil, lab.Errorf("no lab %q", name)
+		case !s.canManage(u, all[i]):
+			s.denied(r, "not_owner", name, all[i])
 			return nil, lab.Errorf("no lab %q", name)
 		}
 		out = append(out, all[i])
@@ -973,17 +1123,39 @@ func (s *Server) targets(ctx context.Context, u *store.User, b actionBody) ([]*l
 	return out, nil
 }
 
-func (s *Server) labAction(ctx context.Context, u *store.User, name string, l *lab.Lab, b actionBody, out *jobs.Output) error {
+// labAction runs a lab action in a job. Starting a stopped lab is checked
+// against the quota again: other jobs may have started labs meanwhile.
+func (s *Server) labAction(ctx context.Context, r *http.Request, u *store.User, name string, l *lab.Lab, b actionBody, out *jobs.Output) error {
+	// Compose's output names the services of a hidden lab.
+	var w io.Writer = out
+	if l.Hidden && !u.IsAdmin() {
+		w = io.Discard
+	}
+	if name == "start" || name == "reset" {
+		now, err := s.E.LabByProject(ctx, l.Project)
+		if err != nil {
+			return err
+		}
+		if now == nil {
+			return lab.Errorf("it no longer exists")
+		}
+		if now.Running() == 0 {
+			if err := s.checkQuota(ctx, u, s.RangeOf(u), 1); err != nil {
+				return err
+			}
+		}
+		l = now
+	}
 	switch name {
 	case "down":
-		if err := s.E.Remove(ctx, l.Project, !b.KeepVolumes, out); err != nil {
+		if err := s.E.Remove(ctx, l.Project, !b.KeepVolumes, w); err != nil {
 			return err
 		}
 		return s.DB.ForgetLab(l.Project)
 	case "stop":
-		return s.E.Lifecycle(ctx, l.Project, "stop", out)
+		return s.E.Lifecycle(ctx, l.Project, "stop", w)
 	case "start":
-		if err := s.E.Lifecycle(ctx, l.Project, "start", out); err != nil {
+		if err := s.E.Lifecycle(ctx, l.Project, "start", w); err != nil {
 			return err
 		}
 		return s.rearm(u, l)
@@ -993,8 +1165,9 @@ func (s *Server) labAction(ctx context.Context, u *store.User, name string, l *l
 		if err := s.E.Reset(ctx, owner, l, func(o *lab.Options) {
 			if !u.IsAdmin() {
 				o.Egress, o.Memory, o.ForceMemory = false, quota.Memory, true
+				o.PidsLimit, o.CPUs = s.S.UserPids, s.S.UserCPUs
 			}
-		}, out); err != nil {
+		}, w); err != nil {
 			return err
 		}
 		return s.rearm(u, l)
@@ -1004,12 +1177,14 @@ func (s *Server) labAction(ctx context.Context, u *store.User, name string, l *l
 
 // rearm gives a started or reset lab a fresh lifetime if it expires.
 func (s *Server) rearm(u *store.User, l *lab.Lab) error {
-	metas, err := s.DB.LabMetas()
+	m, err := s.DB.Lab(l.Project)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	m := metas[l.Project]
-	if m == nil || m.Expires == nil {
+	if m.Expires == nil {
 		return nil
 	}
 	ttl := s.QuotaOf(u).TTL
@@ -1028,8 +1203,8 @@ func (s *Server) ownerRange(l *lab.Lab) lab.Range {
 	return lab.AdminRange(l.Network, l.Owner)
 }
 
-func (s *Server) random(ctx context.Context, u *store.User, rg lab.Range, count int, tag string,
-	o lab.Options, out *jobs.Output, logEvent func(string, string, string)) error {
+func (s *Server) random(ctx context.Context, r *http.Request, u *store.User, rg lab.Range, count int, tag string,
+	o lab.Options, out *jobs.Output) error {
 	cat, err := s.E.Catalog()
 	if err != nil {
 		return err
@@ -1061,6 +1236,13 @@ func (s *Server) random(ctx context.Context, u *store.User, rg lab.Range, count 
 		if len(aliases) == count || failures > count+4 || ctx.Err() != nil {
 			break
 		}
+		// Checked again for each lab: other jobs may have started labs.
+		if err := s.checkQuota(ctx, u, rg, 1); err != nil {
+			if len(aliases) > 0 {
+				out.Printf("ready: %s", strings.Join(aliases, ", "))
+			}
+			return err
+		}
 		alias := ""
 		for alias == "" || taken[alias] {
 			alias = lab.HiddenPrefix + randomHex(2)
@@ -1069,7 +1251,7 @@ func (s *Server) random(ctx context.Context, u *store.User, rg lab.Range, count 
 		out.Printf("deploying hidden lab %s", alias)
 		lo := o
 		lo.Alias = alias
-		if err := s.deployOne(ctx, u, rg, env, lo, true, out, logEvent); err != nil {
+		if err := s.deployOne(ctx, r, u, rg, env, lo, true, out); err != nil {
 			failures++
 			out.Printf("  it could not start here; trying another")
 			continue
@@ -1099,8 +1281,25 @@ func shuffle[T any](s []T) {
 	}
 }
 
-func (s *Server) update(ctx context.Context, check bool, out *jobs.Output, logEvent func(string, string, string)) error {
-	res, err := vulhub.Update(ctx, s.S.VulhubDir, check)
+func (s *Server) update(ctx context.Context, r *http.Request, check bool, out *jobs.Output) (err error) {
+	var res *vulhub.Result
+	defer func() {
+		if check {
+			return
+		}
+		e := Event{Name: "vulhub.update"}
+		if res != nil {
+			e.Detail = map[string]any{"old_rev": res.OldRev, "new_rev": res.NewRev, "commits": res.Commits, "added": len(res.Added)}
+		}
+		if err != nil {
+			if e.Detail == nil {
+				e.Detail = map[string]any{}
+			}
+			e.Result, e.Detail["error"] = Failure, err.Error()
+		}
+		s.event(r, e)
+	}()
+	res, err = vulhub.Update(ctx, s.S.VulhubDir, check)
 	if err != nil {
 		return err
 	}
@@ -1149,11 +1348,10 @@ func (s *Server) update(ctx context.Context, check bool, out *jobs.Output, logEv
 		"new_rev": res.NewRev, "commits": res.Commits, "added": res.Added, "removed": res.Removed, "changed": res.Changed}
 	data, _ := json.MarshalIndent(record, "", "  ")
 	_ = os.WriteFile(filepath.Join(s.S.StateDir, lab.LastUpdateFile), data, 0o600)
-	logEvent("update", fmt.Sprintf("%.8s -> %.8s", res.OldRev, res.NewRev), fmt.Sprintf("%d new", len(res.Added)))
 	return nil
 }
 
-func (s *Server) prune(ctx context.Context, dryRun bool, out *jobs.Output, logEvent func(string, string, string)) error {
+func (s *Server) prune(ctx context.Context, r *http.Request, dryRun bool, out *jobs.Output) error {
 	used, err := docker.UsedImageIDs(ctx)
 	if err != nil {
 		return err
@@ -1189,34 +1387,117 @@ func (s *Server) prune(ctx context.Context, dryRun bool, out *jobs.Output, logEv
 	}
 	if dryRun {
 		out.Printf("%d unused image(s)", len(unused))
+		s.event(r, Event{Name: "images.prune", Detail: map[string]any{"dry_run": true, "unused": len(unused)}})
 		return nil
 	}
+	var removed, failed []string
 	for _, img := range unused {
 		if err := docker.ImageRemove(ctx, img.Ref()); err != nil {
+			failed = append(failed, img.Ref())
 			out.Printf("%v", err)
 			continue
 		}
+		removed = append(removed, img.Ref())
 		out.Printf("removed %s", img.Ref())
 	}
-	logEvent("prune", fmt.Sprintf("%d image(s)", len(unused)), "")
+	e := Event{Name: "images.prune", Target: fmt.Sprintf("%d image(s)", len(removed)),
+		Detail: map[string]any{"dry_run": false, "removed": removed}}
+	if len(failed) > 0 {
+		e.Result, e.Detail["failed"] = Failure, failed
+	}
+	s.event(r, e)
 	return nil
 }
 
 // Jobs ---------------------------------------------------------------------------
 
-func (s *Server) apiJobs(w http.ResponseWriter, r *http.Request, u *store.User) {
-	uid := u.ID
-	if u.IsAdmin() && r.URL.Query().Get("all") == "1" {
-		uid = 0
+// submit queues a job of u's and answers the request when it cannot. The
+// job checks first that u may still act, and hides host paths and internal
+// errors from users.
+func (s *Server) submit(w http.ResponseWriter, r *http.Request, u *store.User, title string, fn jobs.Func) (*jobs.Job, bool) {
+	limit := MaxUserJobs
+	if u.IsAdmin() {
+		limit = 0
 	}
-	writeJSON(w, 200, s.Jobs.List(uid))
+	run := func(ctx context.Context, out *jobs.Output) error {
+		// The account may have been disabled or deleted while this waited.
+		now, err := s.DB.User(u.ID)
+		if err != nil || now.Username != u.Username || now.Disabled || now.Role != u.Role {
+			return errors.New("your account changed since this was queued; nothing was done")
+		}
+		if u.IsAdmin() {
+			return fn(ctx, out)
+		}
+		out.SetFilter(s.redact)
+		err = fn(ctx, out)
+		if err != nil && !userFacing(err) && ctx.Err() == nil {
+			var de *docker.Error
+			var ve *vulhub.Error
+			if errors.As(err, &de) || errors.As(err, &ve) || strings.HasPrefix(err.Error(), "internal error") {
+				s.event(r, Event{Name: "job.error", Result: Failure, Level: slog.LevelError, Target: title, Detail: map[string]any{"error": err.Error()}})
+				return fmt.Errorf("internal error (request %s)", requestID(r))
+			}
+		}
+		return err
+	}
+	job, err := s.Jobs.Run(jobs.Spec{UserID: u.ID, User: u.Username, Title: title, RequestID: requestID(r), Limit: limit}, run)
+	switch {
+	case errors.Is(err, jobs.ErrUserLimit):
+		s.event(r, Event{Name: "job.rejected", Result: Denied, Reason: "user_limit", Target: title, Status: http.StatusTooManyRequests})
+		writeErr(w, http.StatusTooManyRequests, "%s", err.Error())
+		return nil, false
+	case err != nil:
+		s.event(r, Event{Name: "job.rejected", Result: Denied, Reason: "queue_full", Target: title, Status: http.StatusServiceUnavailable})
+		writeErr(w, http.StatusServiceUnavailable, "%s", err.Error())
+		return nil, false
+	}
+	s.event(r, Event{Name: "job.submit", Target: title, JobID: job.ID})
+	return job, true
 }
 
+// jobFinished records the end of every job.
+func (s *Server) jobFinished(j *jobs.Job) {
+	e := Event{Name: "job.finish", Actor: j.User, Target: j.Title, JobID: j.ID, RequestID: j.RequestID,
+		Detail: map[string]any{"status": j.Status}}
+	if j.Started != nil && j.Finished != nil {
+		e.Detail["duration_ms"] = j.Finished.Sub(*j.Started).Milliseconds()
+	}
+	if j.Status != jobs.Done {
+		e.Result = Failure
+		if j.Error != "" {
+			e.Detail["error"] = j.Error
+		}
+	}
+	s.event(nil, e)
+}
+
+func (s *Server) apiJobs(w http.ResponseWriter, r *http.Request, u *store.User) {
+	if u.IsAdmin() && r.URL.Query().Get("all") == "1" {
+		writeJSON(w, 200, s.Jobs.List(0))
+		return
+	}
+	out := []jobs.Job{}
+	for _, j := range s.Jobs.List(u.ID) {
+		if j.User == u.Username {
+			out = append(out, j)
+		}
+	}
+	writeJSON(w, 200, out)
+}
+
+// jobFromPath returns the job in the URL if u may see it. Jobs are kept by
+// user ID and name, so a new account never sees an old one's jobs.
 func (s *Server) jobFromPath(r *http.Request, u *store.User) (jobs.Job, bool) {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	since, _ := strconv.Atoi(r.URL.Query().Get("since"))
-	job, _, ok := s.Jobs.Get(id, since)
-	if !ok || (job.UserID != u.ID && !u.IsAdmin()) {
+	raw := r.PathValue("id")
+	id, _ := strconv.ParseInt(raw, 10, 64)
+	job, _, ok := s.Jobs.Get(id, 1<<30)
+	switch {
+	case !ok:
+		s.event(r, Event{Name: "authz.denied", Result: Denied, Reason: "no_such_job", Target: quoteRaw(raw)})
+		return jobs.Job{}, false
+	case !u.IsAdmin() && (job.UserID != u.ID || job.User != u.Username):
+		s.event(r, Event{Name: "authz.denied", Result: Denied, Reason: "not_owner", Target: job.Title, Owner: job.User,
+			JobID: job.ID, CrossUser: true})
 		return jobs.Job{}, false
 	}
 	return job, true
@@ -1240,7 +1521,7 @@ func (s *Server) apiCancel(w http.ResponseWriter, r *http.Request, u *store.User
 		return
 	}
 	s.Jobs.Cancel(job.ID)
-	s.audit(r, u, "cancel", job.Title, "")
+	s.event(r, Event{Name: "job.cancel", Target: job.Title, JobID: job.ID, Owner: job.User, CrossUser: job.UserID != u.ID})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -1268,15 +1549,23 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request, u *store.Us
 		s.fail(w, r, err)
 		return
 	}
-	if _, err := s.DB.Authenticate(u.Username, body.Current); err != nil {
+	// The same lockout as logins, by address and by account: a stolen
+	// session must not be a way to guess the password.
+	keys := []lockKey{{"ip:" + clientIP(r), ipRule}, {"pw:" + u.Username, userRule}}
+	if ok, reason := s.authenticate(r, keys, u.Username, body.Current, "account.password_change", "current_password"); ok == nil {
+		if reason == "locked_out" {
+			writeErr(w, http.StatusTooManyRequests, "too many wrong passwords; try again later")
+			return
+		}
 		writeErr(w, 422, "the current password is wrong")
 		return
 	}
 	if err := s.DB.SetPassword(u.ID, body.New); err != nil {
+		s.event(r, Event{Name: "account.password_change", Result: Failure, Reason: "invalid"})
 		s.fail(w, r, err)
 		return
 	}
-	s.audit(r, u, "password", u.Username, "changed own password")
+	s.event(r, Event{Name: "account.password_change", Detail: map[string]any{"sessions_revoked": true}})
 	writeJSON(w, 200, map[string]any{"ok": true, "relogin": true})
 }
 
@@ -1289,7 +1578,7 @@ func (s *Server) apiLogoutOthers(w http.ResponseWriter, r *http.Request, u *stor
 		s.fail(w, r, err)
 		return
 	}
-	s.audit(r, u, "logout-others", u.Username, "")
+	s.event(r, Event{Name: "account.logout_others"})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
