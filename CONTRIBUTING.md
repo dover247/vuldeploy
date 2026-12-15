@@ -16,6 +16,9 @@ docker build -t thescriptkid22/vuldeploy .   # then docker compose up -d uses it
   deployed. The SQLite database only adds metadata (owners, expiry,
   progress).
 - New settings go in `internal/config` (key list, defaults and template).
+- Keep the documentation in step with the code: `docs/` for the full
+  guides and references, and the `#docs-doc` template in
+  `internal/web/static/index.html` for the in-app Docs page.
 - Never commit `.env`, `data/` or a Vulhub checkout.
 
 Releases: push a `v*` tag. The Release workflow pushes the image to Docker Hub

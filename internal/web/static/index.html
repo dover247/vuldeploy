@@ -90,60 +90,84 @@
 <template id="docs-doc">
   <h2>Quick start</h2>
   <ol>
-    <li>Find an environment in the <a href="#catalog">Catalog</a> and click <b>Deploy</b>.</li>
+    <li>Find an environment in the <a href="#catalog">Catalog</a> (search by name, app, CVE or ID) and click
+      <b>Deploy</b>.</li>
     <li>Watch it start on <a href="#jobs">Jobs</a>. The first deploy of an environment downloads its images, so it
       takes longest.</li>
-    <li>Get its address from its card on the <a href="#dashboard">Dashboard</a>. Click an address to copy it.</li>
-    <li>Open <b>Guide</b> for the walkthrough, with your lab's addresses filled in.</li>
-    <li>Exploit it, then click <b>Mark solved</b>.</li>
+    <li>Find the lab's card on the <a href="#dashboard">Dashboard</a>. It lists each service's IP, port and name. Click
+      an address to copy it.</li>
+    <li>Click <b>Guide</b> for the walkthrough, with your lab's addresses filled in.</li>
+    <li>Attack the lab from a machine on your range, then open the environment and click <b>Mark solved</b>.</li>
   </ol>
 
-  <h2>Pages</h2>
+  <h2>Reaching your labs</h2>
   <ul>
-    <li><b>Dashboard</b>: your labs, their addresses and how long they have left. <b>Copy hosts</b> gives
-      <code>/etc/hosts</code> lines for them. <b>Stop all</b> and <b>Remove all</b> act on every lab you have.</li>
-    <li><b>Catalog</b>: every Vulhub environment. Search by name, app, CVE or ID, then narrow by category or by
-      Deployed, Favorites, Unsolved, Solved, New or Notes. Tick several environments to deploy them together. Click a
-      row to open its panel, with the walkthrough, your private notes, its services, <b>Favorite</b> and
-      <b>Mark solved</b>.</li>
-    <li><b>Practice</b>: <b>Deploy mystery lab</b> starts random environments, from any category or one you choose,
-      under codenames such as <code>mystery-1a2b</code>. You only see their addresses and open ports; when you're done,
-      <b>Reveal</b> shows what each one was. <b>Pick one for me</b> opens an environment you haven't solved.</li>
-    <li><b>Progress</b>: what you've solved, overall and by category, with your history.</li>
-    <li><b>Jobs</b>: the live output of deploys and other long actions. You can copy the output or cancel a running
-      job.</li>
-    <li><b>Account</b>: your limits, your password and your sessions.</li>
+    <li>Your labs run on your own isolated network, your range (shown at the top of the Dashboard, such as
+      <code>vdu-alice</code>). They have no ports on the server and no internet access.</li>
+    <li>Connect from a machine attached to your range, such as an attack box your admin set up. Use the IP and port
+      on the lab's card, or its names: the lab's alias for the main service, and <code>service.alias</code> for each
+      service with ports.</li>
+    <li><b>Copy hosts</b> on the Dashboard copies <code>/etc/hosts</code> lines for your running labs.</li>
+    <li>A lab that doesn't answer is usually still starting. Give it a few seconds, then check <b>Logs</b>.</li>
   </ul>
+
+  <h2>Pages</h2>
+  <table>
+    <tr><td><b>Dashboard</b></td><td>Your labs, their addresses and time left, and resource use. <b>Stop all</b> stops
+      every running lab; <b>Remove all</b> deletes every lab on your range.</td></tr>
+    <tr><td><b>Catalog</b></td><td>Every Vulhub environment. Narrow by category or by Deployed, Favorites, Unsolved,
+      Solved, New or Notes. Tick several to deploy them together. Click a row for its walkthrough, your private notes,
+      its services, <b>Favorite</b> and <b>Mark solved</b>.</td></tr>
+    <tr><td><b>Practice</b></td><td>Mystery labs, and <b>Pick one for me</b>, which opens a random environment you
+      haven't solved.</td></tr>
+    <tr><td><b>Progress</b></td><td>What you've solved, overall and by category, your favorites and your history.</td></tr>
+    <tr><td><b>Jobs</b></td><td>Live output of deploys and other long actions. Copy the output or cancel a job. Your jobs
+      run one at a time, and the list is cleared when vuldeploy restarts.</td></tr>
+    <tr><td><b>Account</b></td><td>Your range and limits, your password and your sessions.</td></tr>
+  </table>
 
   <h2>Lab actions</h2>
   <table>
     <tr><td><b>Start</b> / <b>Stop</b></td><td>Start or stop the lab. Its data is kept.</td></tr>
-    <tr><td><b>Reset</b></td><td>Delete the lab with its data and deploy it again from scratch.</td></tr>
-    <tr><td><b>Logs</b></td><td>See what the lab's containers print. Pick one service, or tick <b>follow</b> to
-      keep updating. Start here when a lab misbehaves.</td></tr>
-    <tr><td><b>Extend</b></td><td>Push back the expiry time.</td></tr>
+    <tr><td><b>Reset</b></td><td>Delete the lab with its data and deploy it again from scratch. Use it when a lab is
+      broken or you want a clean start.</td></tr>
+    <tr><td><b>Logs</b></td><td>What the lab's containers print. Pick one service, the number of lines, or tick
+      <b>follow</b> to keep updating. Start here when a lab misbehaves.</td></tr>
+    <tr><td><b>Extend</b></td><td>Make the lab expire a number of hours from now, up to your lab lifetime.</td></tr>
     <tr><td><b>Guide</b></td><td>Open the walkthrough. A mystery lab has <b>Reveal</b> instead.</td></tr>
     <tr><td>Bin icon</td><td>Remove the lab and its data.</td></tr>
   </table>
 
-  <h2>Reaching labs</h2>
+  <h2>Mystery labs</h2>
+  <ol>
+    <li>On <a href="#practice">Practice</a>, choose a category (or any) and how many labs, then click <b>Deploy mystery
+      lab</b>.</li>
+    <li>Each lab gets a codename such as <code>mystery-1a2b</code>. You only see its addresses and open ports.</li>
+    <li>Work out what it is and exploit it.</li>
+    <li>Click <b>Reveal</b> on its card to see which environment it was. Revealing is recorded in your history.</li>
+  </ol>
+
+  <h2>Expiry and limits</h2>
   <ul>
-    <li>Your labs run on your own isolated network (your range, such as <code>vdu-alice</code>). They have no ports
-      on the server and no internet access.</li>
-    <li>Connect from a machine on your range, such as an attack box your admin attached to it, using the IPs or names
-      on the lab's card.</li>
-    <li>A lab that doesn't answer is usually still starting. Give it a few seconds, then check <b>Logs</b>.</li>
+    <li>Labs expire. The card counts down, and you get a warning ten minutes before. An expired lab is stopped with its
+      data, or removed if your admin set it up that way. <b>Start</b> a stopped lab to keep going; it gets a fresh
+      lifetime.</li>
+    <li>Only running labs count towards your lab limit. Stopped labs don't.</li>
+    <li>Each lab container has capped memory (without swap), CPU and processes.</li>
+    <li>You can have up to 5 jobs queued or running at once.</li>
+    <li>Deploys are refused while the server is low on memory. Try again later, or remove a lab.</li>
+    <li>Environments that need weakened isolation (privileged mode, host access and the like) can only be deployed by
+      admins. Their <b>Deploy</b> button is greyed out.</li>
+    <li>Your exact limits are on <a href="#account">Account</a>.</li>
   </ul>
 
-  <h2>Limits</h2>
+  <h2>Account and sessions</h2>
   <ul>
-    <li>Only running labs count towards your lab limit. Stopped labs don't.</li>
-    <li>Labs expire. The card counts down, and you get a warning ten minutes before. An expired lab is stopped, or
-      removed if your admin set it up that way. <b>Start</b> it again to keep going.</li>
-    <li>Each lab container gets capped memory, CPU and processes.</li>
-    <li>You can have up to 5 jobs queued or running at once.</li>
-    <li>Your login ends after a period without use (12 hours by default). Repeated wrong passwords lock the account for 15 minutes.</li>
-    <li>Your exact limits are on <a href="#account">Account</a>.</li>
+    <li>Passwords are 8 to 72 characters. Changing yours logs you out everywhere, including here.</li>
+    <li>Your login ends after a period without use (12 hours by default) and 7 days after you logged in.</li>
+    <li>Five wrong passwords within 15 minutes lock your account for 15 minutes.</li>
+    <li>On <a href="#account">Account</a>, check where you're logged in and click <b>Log out other sessions</b> if you
+      see one you don't recognise.</li>
   </ul>
 
   <h2>Keyboard</h2>
@@ -155,24 +179,81 @@
   </table>
 
   <section data-admin>
-    <h2>Administration</h2>
+    <h2>Admins and users</h2>
+    <table>
+      <tr><td><b>Range</b></td><td>Admins share the admin range (<code>vuldeploy</code>). Each user has their own
+        (<code>vdu-name</code>).</td></tr>
+      <tr><td><b>Limits</b></td><td>Admins have no lab limit, expiry, CPU or process limit, and no job limit. Their memory
+        limit is the <code>memory</code> setting, or what they choose per deploy.</td></tr>
+      <tr><td><b>Internet</b></td><td>Admins can give their labs internet access per deploy. Users' labs never have
+        it.</td></tr>
+      <tr><td><b>Risky environments</b></td><td>Admins can deploy environments that weaken isolation. They can take over
+        the server. Users can't, unless <code>user_risky_envs</code> is on.</td></tr>
+    </table>
+
+    <h2>Users</h2>
+    <ol>
+      <li>On <a href="#users">Users</a>, enter a username (1 to 20 lowercase letters, digits or <code>-</code>) and a
+        password of 8 to 72 characters, or click <b>Generate</b>.</li>
+      <li>Choose <b>User</b> or <b>Admin</b> and click <b>Create user</b>. With a generated password, the login is
+        copied for you to pass on.</li>
+    </ol>
+    <table>
+      <tr><td><b>Quota</b></td><td>This user's running-lab limit and memory per container. Leave a field empty for the
+        default; 0 labs means unlimited. Changes apply to labs deployed or reset afterwards.</td></tr>
+      <tr><td><b>Password</b></td><td>Set a new password. The user's sessions end.</td></tr>
+      <tr><td><b>Make admin</b> / <b>Make user</b></td><td>Change the role.</td></tr>
+      <tr><td><b>Disable</b> / <b>Enable</b></td><td>Disabling blocks logins, ends the user's sessions and cancels their
+        jobs. Their labs keep running.</td></tr>
+      <tr><td><b>Sessions</b></td><td>The user's logins, with address and browser. <b>Revoke</b> ends one.</td></tr>
+      <tr><td><b>Contain</b></td><td>For a suspect account: disables it, signs it out everywhere, cancels its jobs and
+        stops its labs, in one step.</td></tr>
+      <tr><td>Bin icon</td><td>Deletes the user with their progress and notes, then removes their labs and range. An
+        admin's labs on the admin range are kept.</td></tr>
+    </table>
+    <p>The last enabled admin can't be demoted, disabled, contained or deleted.</p>
+
+    <h2>Responding to a suspect account</h2>
+    <ol>
+      <li>On <a href="#users">Users</a>, click <b>Contain</b> next to the account.</li>
+      <li>On <a href="#audit">Audit log</a>, filter by the user and click <b>Export</b> to keep a record.</li>
+      <li>On <a href="#ranges">All labs</a>, review their stopped labs and their <b>Logs</b>, then remove what you don't
+        need.</li>
+      <li>Set a new password and <b>Enable</b> the account, or delete it.</li>
+    </ol>
+
+    <h2>Admin pages</h2>
+    <table>
+      <tr><td><b>All labs</b></td><td>Every range's labs and resource use, filtered by owner. You can act on any user's
+        lab; this is recorded as a cross-user action.</td></tr>
+      <tr><td><b>Audit log</b></td><td>Every login, denial and action. Filter by user, event (such as
+        <code>auth.login</code> or <code>lab.deploy</code>), IP, result and time. <b>Export</b> downloads the matching
+        events as JSON lines. The same events go to the container's output, one JSON line each, for your log system.
+        Events are kept for <code>audit_retention</code> (365 days by default).</td></tr>
+      <tr><td><b>System</b></td><td>Check for and apply Vulhub updates (running labs aren't changed; reset them to pick
+        up changes), list or remove unused images, and see every setting with its value and source.</td></tr>
+    </table>
+
+    <h2>Deploying as an admin</h2>
     <ul>
-      <li><b>Users</b>: create accounts (<b>Generate</b> makes a random password), reset passwords, change roles,
-        disable or delete accounts. <b>Quota</b> sets one user's limits on running labs and memory. Deleting a user
-        removes their labs and range.</li>
-      <li><b>All labs</b>: every range's labs and resource use, filtered by owner.</li>
-      <li><b>Audit log</b>: every login, denial and action, with filters by user, event, IP, result and time.
-        <b>Export</b> downloads them as JSON lines. The same events go to the container's output for your log
-        system.</li>
-      <li><b>Containing a user</b>: <b>Contain</b> disables the account, signs it out everywhere, cancels its jobs
-        and stops its labs. <b>Sessions</b> lists a user's logins so you can end one.</li>
-      <li><b>System</b>: check for and apply Vulhub updates, list or remove unused images, and see each setting and
-        where its value comes from. Change settings in the config file, then restart the container.</li>
-      <li><b>Deploying as an admin</b>: labs go on the shared admin range, and you can give them internet access and
-        a memory limit. In the catalog, <b>Pull images</b> downloads them ahead of time.</li>
-      <li>Environments that need weakened isolation (privileged mode, host networking and the like) can take over
-        the server. Only admins can deploy them, unless the settings allow users to.</li>
-      <li>On the server, <code>docker exec -it vuldeploy vuldeploy --help</code> lists the command-line tools.</li>
+      <li>Before each deploy you choose whether the labs may reach the internet and their memory per container. Give
+        internet access only to labs that download something while starting.</li>
+      <li>In the catalog, tick environments and click <b>Pull images</b> to download them ahead of time.</li>
+      <li>Admin labs don't expire. Remove them when you're done.</li>
+    </ul>
+
+    <h2>Settings and the command line</h2>
+    <ul>
+      <li>Settings are read at startup. Edit the config file shown on <a href="#system">System</a> (in the Docker image,
+        <code>/data/config.toml</code>), or set <code>VULDEPLOY_&lt;SETTING&gt;</code> environment variables, then
+        restart the container.</li>
+      <li>Common settings: <code>user_max_labs</code>, <code>user_memory</code>, <code>user_cpus</code>,
+        <code>user_pids</code>, <code>lab_ttl</code>, <code>expiry_action</code>, <code>session_idle</code>,
+        <code>public_url</code>.</li>
+      <li>On the server, <code>docker exec -it vuldeploy vuldeploy --help</code> lists the command-line tools, and
+        <code>docker exec vuldeploy vuldeploy doctor</code> checks the installation.</li>
+      <li>Forgotten admin password: <code>docker exec -it vuldeploy vuldeploy user passwd NAME</code>.</li>
+      <li>The full documentation is in the <code>docs</code> folder of the vuldeploy repository.</li>
     </ul>
   </section>
 
@@ -180,13 +261,21 @@
   <table>
     <tr><td><b>"Vulhub is still downloading"</b></td><td>This happens right after the first start. Wait a minute.</td></tr>
     <tr><td><b>A deploy failed</b></td><td>Open the job: it shows the last lines the failing service printed. A lab
-      that partly started stays on the Dashboard, so you can read its <b>Logs</b>, then reset or remove it. Some
-      images exist for one CPU type only, and labs that download something as they start need an admin to deploy
-      them with internet access.</td></tr>
+      that partly started stays on the Dashboard, so you can read its <b>Logs</b>, then reset or remove it.</td></tr>
+    <tr><td><b>Wrong CPU type</b></td><td>Some images exist for one CPU type only and can't run on this server. Choose
+      another environment.</td></tr>
+    <tr><td><b>Needs internet access</b></td><td>Labs that download something as they start fail without it. Ask an
+      admin to deploy them with internet access.</td></tr>
     <tr><td><b>A lab runs but misbehaves</b></td><td>Check <b>Logs</b>, then <b>Reset</b> it.</td></tr>
     <tr><td><b>Lab limit reached</b></td><td>Stop or remove a lab, or ask an admin to raise your limit.</td></tr>
-    <tr><td><b>Too many jobs queued</b></td><td>Wait for your running jobs to finish on <a href="#jobs">Jobs</a>.</td></tr>
+    <tr><td><b>Too many jobs queued</b></td><td>Wait for your jobs to finish on <a href="#jobs">Jobs</a>, or cancel
+      some.</td></tr>
+    <tr><td><b>Server low on memory</b></td><td>Remove a lab you don't need, or try again later.</td></tr>
     <tr><td><b>Deploy greyed out</b></td><td>The environment needs weakened isolation. Ask an admin.</td></tr>
+    <tr><td><b>"Already deployed as one of the hidden labs"</b></td><td>One of your mystery labs is that environment.
+      Reveal or remove your mystery labs first.</td></tr>
+    <tr><td><b>An error with a request ID</b></td><td>Give the ID to an admin. It identifies the details in the server's
+      logs.</td></tr>
   </table>
 </template>
 
