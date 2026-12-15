@@ -467,7 +467,7 @@ func (a *app) cmdInfo() *cobra.Command {
 				return err
 			}
 			exposed := compose.PublishedPorts(cfg)
-			warnings := compose.SecurityWarnings(cfg)
+			warnings := compose.SecurityWarnings(cfg, cat.Dir(env))
 			labs, err := a.e.Labs(cmd.Context(), "")
 			if err != nil {
 				return err

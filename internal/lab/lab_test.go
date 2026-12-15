@@ -1,6 +1,9 @@
 package lab
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,6 +22,72 @@ func TestCandidateSubnets(t *testing.T) {
 		if strings.HasPrefix(s, "10.250.") {
 			t.Fatalf("overlapping candidate %s", s)
 		}
+	}
+}
+
+func TestCopyEnv(t *testing.T) {
+	src := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.MkdirAll(filepath.Join(src, "www", "sub"), 0o755))
+	must(os.WriteFile(filepath.Join(src, "docker-compose.yml"), []byte("services: {}\n"), 0o644))
+	must(os.WriteFile(filepath.Join(src, "www", "run.sh"), []byte("#!/bin/sh\n"), 0o755))
+	must(os.Chmod(filepath.Join(src, "www", "run.sh"), 0o755|os.ModeSetuid))
+	must(os.Symlink("../docker-compose.yml", filepath.Join(src, "www", "link.yml")))
+	dst := t.TempDir()
+	must(CopyEnv(src, dst))
+	if data, err := os.ReadFile(filepath.Join(dst, "www", "link.yml")); err != nil || string(data) != "services: {}\n" {
+		t.Fatalf("inside link: %q %v", data, err)
+	}
+	if to, _ := os.Readlink(filepath.Join(dst, "www", "link.yml")); filepath.IsAbs(to) {
+		t.Errorf("links must be relative: %s", to)
+	}
+	info, err := os.Stat(filepath.Join(dst, "www", "run.sh"))
+	if err != nil || info.Mode()&os.ModeSetuid != 0 || info.Mode().Perm() != 0o755 {
+		t.Errorf("run.sh mode = %v, %v", info.Mode(), err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "www", "sub")); err != nil {
+		t.Error(err)
+	}
+
+	for _, target := range []string{t.TempDir(), "/etc/passwd", "../../outside", "missing"} {
+		bad := t.TempDir()
+		must(os.WriteFile(filepath.Join(bad, "docker-compose.yml"), nil, 0o644))
+		must(os.Symlink(target, filepath.Join(bad, "escape")))
+		err := CopyEnv(bad, t.TempDir())
+		var ue *UserError
+		if !errors.As(err, &ue) || !strings.Contains(err.Error(), "escape links outside") {
+			t.Errorf("link to %s: err = %v", target, err)
+		}
+	}
+}
+
+func TestCopySourceIsFreshEachTime(t *testing.T) {
+	env := t.TempDir()
+	if err := os.WriteFile(filepath.Join(env, "a"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{}
+	project := filepath.Join(t.TempDir(), "vdu-x-y")
+	first, err := e.copySource(env, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(first, "a"), []byte("tampered"), 0o644)
+	second, err := e.copySource(env, project)
+	if err != nil || second == first {
+		t.Fatalf("second copy %s, %v", second, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(second, "a")); string(data) != "1" {
+		t.Errorf("copy = %q", data)
+	}
+	removeOldSources(project, second)
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Error("old copy kept")
 	}
 }
 

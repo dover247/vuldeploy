@@ -8,6 +8,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -34,12 +35,18 @@ const (
 
 var memoryRe = regexp.MustCompile(`(?i)^\d+(\.\d+)?[bkmg]?$`)
 
-// ValidMemory reports whether s is a Docker memory size such as 512m.
-func ValidMemory(s string) bool { return memoryRe.MatchString(s) }
+// MinMemory is the smallest memory limit Docker accepts (6 MiB); "0"
+// would mean no limit at all.
+const MinMemory = 6 << 20
 
-// MemoryBytes converts a Docker memory size to bytes (0 if invalid).
+// ValidMemory reports whether s is a Docker memory size such as 512m, at
+// least MinMemory and small enough to count in bytes.
+func ValidMemory(s string) bool { return MemoryBytes(s) > 0 }
+
+// MemoryBytes converts a Docker memory size to bytes: 0 if it is invalid,
+// below MinMemory or too large.
 func MemoryBytes(s string) int64 {
-	if !ValidMemory(s) {
+	if !memoryRe.MatchString(s) {
 		return 0
 	}
 	s = strings.ToLower(s)
@@ -57,7 +64,17 @@ func MemoryBytes(s string) int64 {
 	if err != nil {
 		return 0
 	}
+	// float64(math.MaxInt64) is 2^63: anything at or above it overflows.
+	if b := v * mult; b < MinMemory || b >= math.MaxInt64 {
+		return 0
+	}
 	return int64(v * mult)
+}
+
+// ValidCPUs reports whether s is a CPU limit such as 1.5 ("0" = none).
+func ValidCPUs(s string) bool {
+	v, err := strconv.ParseFloat(s, 64)
+	return err == nil && v >= 0 && v <= 1024
 }
 
 // Settings are the effective settings and where each came from.
@@ -80,6 +97,8 @@ type Settings struct {
 	ExpiryAction    string        // "stop" or "remove"
 	UserRiskyEnvs   bool          // may users deploy privileged environments
 	MinFreeMemoryMB int           // refuse user deploys below this
+	UserPids        int           // processes per user container (0 = no limit)
+	UserCPUs        string        // CPUs per user container ("0" = no limit)
 
 	ConfigFile string
 	Origins    map[string]string
@@ -97,6 +116,7 @@ var keys = []key{
 	{"listen", "str"}, {"public_url", "str"}, {"user_memory", "str"},
 	{"user_max_labs", "int"}, {"lab_ttl", "dur"}, {"expiry_action", "str"},
 	{"user_risky_envs", "bool"}, {"min_free_memory_mb", "int"},
+	{"user_pids", "int"}, {"user_cpus", "str"},
 }
 
 // Keys returns the setting names in display order.
@@ -164,6 +184,7 @@ func defaults(env map[string]string) map[string]any {
 		"public_url": "", "user_memory": "2g", "user_max_labs": int64(3),
 		"lab_ttl": "8h", "expiry_action": "stop", "user_risky_envs": false,
 		"min_free_memory_mb": int64(1024),
+		"user_pids":          int64(512), "user_cpus": "1.0",
 	}
 }
 
@@ -300,6 +321,13 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	set(&s.PublicURL, "public_url")
 	set(&s.UserMemory, "user_memory")
 	set(&s.ExpiryAction, "expiry_action")
+	switch v := values["user_cpus"].(type) { // user_cpus = 1.5 in TOML
+	case float64:
+		values["user_cpus"] = strconv.FormatFloat(v, 'f', -1, 64)
+	case int64:
+		values["user_cpus"] = strconv.FormatInt(v, 10)
+	}
+	set(&s.UserCPUs, "user_cpus")
 	var ttl string
 	set(&ttl, "lab_ttl")
 	if err != nil {
@@ -320,6 +348,15 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	if s.MinFreeMemoryMB, err = integer("min_free_memory_mb"); err != nil {
 		return nil, err
 	}
+	if s.UserPids, err = integer("user_pids"); err != nil {
+		return nil, err
+	}
+	if s.UserPids < 0 {
+		return nil, fail("user_pids", "must be 0 (no limit) or more")
+	}
+	if !ValidCPUs(s.UserCPUs) {
+		return nil, fail("user_cpus", "must be a number of CPUs such as 1.5, or 0 (no limit)")
+	}
 
 	s.VulhubDir, s.StateDir = expand(s.VulhubDir), expand(s.StateDir)
 	if s.Jobs < 1 {
@@ -334,7 +371,7 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 			v = s.UserMemory
 		}
 		if v != "" && !ValidMemory(v) {
-			return nil, fail(name, "must look like 512m or 2g")
+			return nil, fail(name, "must look like 512m or 2g (at least 6m)")
 		}
 	}
 	prefix, perr := netip.ParsePrefix(s.Subnet)
@@ -376,6 +413,7 @@ func (s *Settings) Values() map[string]string {
 		"expiry_action":      s.ExpiryAction,
 		"user_risky_envs":    strconv.FormatBool(s.UserRiskyEnvs),
 		"min_free_memory_mb": strconv.Itoa(s.MinFreeMemoryMB),
+		"user_pids":          strconv.Itoa(s.UserPids), "user_cpus": s.UserCPUs,
 	}
 }
 
@@ -411,6 +449,8 @@ const Template = `# vuldeploy configuration. Every key is optional; remove the l
 # expiry_action = "stop"     # or "remove"
 # user_risky_envs = false    # let users deploy privileged environments
 # min_free_memory_mb = 1024  # refuse user deploys when the host has less
+# user_pids = 512            # processes per user container, 0 = no limit
+# user_cpus = "1.0"          # CPUs per user container, "0" = no limit
 `
 
 // WriteTemplate writes Template to path.

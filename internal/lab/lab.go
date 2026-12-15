@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -106,17 +107,127 @@ func (e *Engine) Catalog() (*catalog.Catalog, error) {
 	return c, nil
 }
 
-// hostPath maps a path as vuldeploy sees it to the host's view of it.
-func (e *Engine) hostPath(ctx context.Context) func(string) string {
+// mapBindSources rewrites the bind sources of a rendered configuration to
+// the host's view of them, and fails if one is in vuldeploy's own
+// container filesystem: the host's daemon would mount whatever is at that
+// path on the host instead.
+func (e *Engine) mapBindSources(ctx context.Context, cfg compose.Config) error {
 	e.mountsOnce.Do(func() { e.mounts = docker.SelfMounts(ctx) })
-	return func(p string) string {
-		h, _ := docker.HostPath(e.mounts, p)
+	unmapped := ""
+	compose.MapBindSources(cfg, func(p string) string {
+		h, ok := docker.HostPath(e.mounts, p)
+		if !ok {
+			unmapped = p
+		}
 		return h
+	})
+	if unmapped != "" {
+		return Errorf("cannot mount %s into a lab: it is not on a volume of vuldeploy's container (keep state_dir on one)", unmapped)
 	}
+	return nil
 }
 
 // ProjectDir holds a project's generated files.
 func (e *Engine) ProjectDir(project string) string { return filepath.Join(e.S.StateDir, project) }
+
+// SourceDir is the lab's own copy of its environment directory, inside
+// ProjectDir: its bind mounts point there, so a lab can never change the
+// shared Vulhub checkout that other labs are deployed from.
+const SourceDir = "src"
+
+// CopyEnv copies an environment directory into dst, an empty directory.
+// It copies directories and regular files (without set-id bits) and keeps
+// symbolic links only when they stay inside src, rewritten as relative
+// links; anything else is refused.
+func CopyEnv(src, dst string) error {
+	root, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode()
+		switch {
+		case mode.IsDir() && rel == ".":
+			return os.Chmod(target, mode.Perm()|0o700)
+		case mode.IsDir():
+			return os.Mkdir(target, mode.Perm()|0o700)
+		case mode.IsRegular():
+			return copyFile(path, target, mode.Perm())
+		case mode&fs.ModeSymlink != 0:
+			to, err := filepath.EvalSymlinks(path)
+			if err != nil || !(to == root || strings.HasPrefix(to, root+string(filepath.Separator))) {
+				return Errorf("%s links outside its environment directory; refusing to deploy it", rel)
+			}
+			link, err := filepath.Rel(filepath.Dir(path), to)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, target)
+		}
+		return Errorf("%s is not a regular file or directory; refusing to deploy it", rel)
+	})
+}
+
+// copySource copies an environment directory to a new SourceDir-* in a
+// project's directory and returns its path. Every deploy gets a fresh copy
+// under a new name, so Compose recreates the containers that mount it.
+func (e *Engine) copySource(envDir, projectDir string) (string, error) {
+	if err := os.MkdirAll(projectDir, 0o700); err != nil {
+		return "", err
+	}
+	src, err := os.MkdirTemp(projectDir, SourceDir+"-")
+	if err != nil {
+		return "", err
+	}
+	if err := CopyEnv(envDir, src); err != nil {
+		_ = os.RemoveAll(src)
+		return "", err
+	}
+	return src, nil
+}
+
+// removeOldSources removes the copies of earlier deploys of a project.
+func removeOldSources(projectDir, keep string) {
+	old, _ := filepath.Glob(filepath.Join(projectDir, SourceDir+"-*"))
+	for _, p := range old {
+		if p != keep {
+			_ = os.RemoveAll(p)
+		}
+	}
+}
+
+func copyFile(src, dst string, perm fs.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	// O_EXCL: never write through something already at dst.
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Chmod(dst, perm) // the umask must not change the copy
+}
 
 // Networks -------------------------------------------------------------------
 
@@ -400,7 +511,9 @@ type Options struct {
 	Hidden      bool
 	Egress      bool
 	Memory      string
-	ForceMemory bool // replace the environment's own memory limits
+	ForceMemory bool   // replace the environment's own memory, pid and CPU limits
+	PidsLimit   int    // processes per container (0 = none)
+	CPUs        string // CPUs per container, e.g. "1.0" ("" or "0" = none)
 	Wait        bool
 	TTL         time.Duration // recorded by the caller, kept in options.json
 }
@@ -413,6 +526,8 @@ type Saved struct {
 	Egress      bool   `json:"egress"`
 	Memory      string `json:"memory"`
 	ForceMemory bool   `json:"force_memory,omitempty"`
+	PidsLimit   int    `json:"pids_limit,omitempty"`
+	CPUs        string `json:"cpus,omitempty"`
 	Owner       string `json:"owner,omitempty"`
 	Network     string `json:"network,omitempty"`
 }
@@ -494,7 +609,7 @@ func (e *Engine) Warnings(ctx context.Context, env *catalog.Environment) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	return compose.SecurityWarnings(cfg), nil
+	return compose.SecurityWarnings(cfg, cat.Dir(env)), nil
 }
 
 // Deploy deploys one environment on a range and returns isolation
@@ -514,32 +629,59 @@ func (e *Engine) Deploy(ctx context.Context, r Range, env *catalog.Environment, 
 	project := r.Project(o.Alias)
 	unlock := e.lockProject(project)
 	defer unlock()
-	cfg, err := docker.ComposeConfig(ctx, source, project, compose.AddressEnv(o.Alias)...)
+	dir := e.ProjectDir(project)
+	src, err := e.copySource(cat.Dir(env), dir)
 	if err != nil {
 		return nil, err
 	}
-	warnings := compose.SecurityWarnings(cfg)
+	started := false
+	defer func() {
+		if !started {
+			_ = os.RemoveAll(src)
+			_ = os.Remove(dir) // only if nothing else is in it
+		}
+	}()
+	cfg, err := docker.ComposeConfig(ctx, filepath.Join(src, catalog.ComposeFile), project, compose.AddressEnv(o.Alias)...)
+	if err != nil {
+		return nil, err
+	}
+	// A user's lab is checked here, on what is deployed, whatever the
+	// caller checked before.
+	user := !r.Default
+	warnings := compose.SecurityWarnings(cfg, src)
+	if user && !e.S.UserRiskyEnvs && len(warnings) > 0 {
+		if o.Hidden {
+			return nil, Errorf("needs weakened isolation")
+		}
+		return nil, Errorf("not allowed for users: %s", strings.Join(warnings, "; "))
+	}
 	rendered, err := compose.BuildRangeConfig(cfg, env.Path, compose.Options{
 		Project: project, Network: r.Network, Alias: o.Alias, Owner: r.Owner,
 		Hidden: o.Hidden, Egress: o.Egress, Memory: o.Memory, ForceMemory: o.ForceMemory,
+		PidsLimit: o.PidsLimit, CPUs: o.CPUs, User: user,
 	})
 	if err != nil {
 		return nil, err
 	}
-	compose.MapBindSources(rendered, e.hostPath(ctx))
-	dir := e.ProjectDir(project)
+	if err := e.mapBindSources(ctx, rendered); err != nil {
+		return nil, err
+	}
 	file := filepath.Join(dir, ComposeName)
 	if err := writePrivate(file, rendered); err != nil {
 		return nil, err
 	}
 	saved := Saved{Path: env.Path, Alias: o.Alias, Hidden: o.Hidden, Egress: o.Egress,
-		Memory: o.Memory, ForceMemory: o.ForceMemory, Owner: r.Owner, Network: r.Network}
+		Memory: o.Memory, ForceMemory: o.ForceMemory, PidsLimit: o.PidsLimit, CPUs: o.CPUs,
+		Owner: r.Owner, Network: r.Network}
 	if err := writePrivate(filepath.Join(dir, OptionsName), saved); err != nil {
 		return nil, err
 	}
-	if err := docker.ComposeUp(ctx, out, project, file, o.Wait); err != nil {
+	err = docker.ComposeUp(ctx, out, project, file, o.Wait)
+	started = true // containers may use the copy now
+	if err != nil {
 		return nil, startHint(err, o)
 	}
+	removeOldSources(dir, src)
 	// A service can start and then crash a few seconds later (a missing
 	// database, a port it cannot bind): look again before calling it done.
 	failures := FailedContainers(ctx, project)
@@ -597,6 +739,8 @@ func (e *Engine) Remove(ctx context.Context, project string, volumes bool, out i
 
 // Lifecycle runs stop or start on a lab.
 func (e *Engine) Lifecycle(ctx context.Context, project, action string, out io.Writer) error {
+	unlock := e.lockProject(project)
+	defer unlock()
 	_, err := docker.ComposeRun(ctx, out, project, action)
 	return err
 }
@@ -610,6 +754,7 @@ func (e *Engine) Reset(ctx context.Context, r Range, l *Lab, override func(*Opti
 	o := Options{Alias: l.Alias, Hidden: l.Hidden, Egress: e.S.Egress, Memory: e.S.Memory}
 	if saved, ok := e.ReadSaved(l.Project); ok {
 		o.Egress, o.Memory, o.ForceMemory = saved.Egress, saved.Memory, saved.ForceMemory
+		o.PidsLimit, o.CPUs = saved.PidsLimit, saved.CPUs
 	}
 	if override != nil {
 		override(&o)

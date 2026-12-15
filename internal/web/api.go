@@ -244,7 +244,7 @@ func (s *Server) apiEnv(w http.ResponseWriter, r *http.Request, u *store.User) {
 	if p == nil {
 		p = &store.Progress{EnvPath: env.Path}
 	}
-	warnings := compose.SecurityWarnings(cfg)
+	warnings := compose.SecurityWarnings(cfg, cat.Dir(env))
 	var deployed any
 	if l, err := s.E.DeployedLab(r.Context(), s.RangeOf(u), env); err == nil && l != nil {
 		deployed = map[string]any{"project": l.Project, "state": l.State(), "endpoints": Endpoints(l)}
