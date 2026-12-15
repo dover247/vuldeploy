@@ -3,6 +3,9 @@ package web
 import (
 	"bufio"
 	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
 	"os"
 	"sort"
 	"strconv"
@@ -164,11 +167,34 @@ type LabView struct {
 	Expired    bool       `json:"expired"`
 	Solved     bool       `json:"solved"`
 	Mine       bool       `json:"mine"`
+	Egress     bool       `json:"egress,omitempty"` // shown to admins only
 }
 
 // LabViews returns the labs u can see: their range, or every range for an
 // admin with all set.
 func (s *Server) LabViews(ctx context.Context, u *store.User, all bool) ([]LabView, error) {
+	views, err := s.labViews(ctx, u, all)
+	if err != nil || u.IsAdmin() {
+		return views, err
+	}
+	for i := range views {
+		maskHidden(&views[i])
+	}
+	return views, nil
+}
+
+// maskHidden hides the container names of a hidden lab: they hold the
+// names of its Compose services, which give it away.
+func maskHidden(v *LabView) {
+	if !v.Hidden {
+		return
+	}
+	for i := range v.Containers {
+		v.Containers[i].Container = fmt.Sprintf("%s-%d", v.Alias, i+1)
+	}
+}
+
+func (s *Server) labViews(ctx context.Context, u *store.User, all bool) ([]LabView, error) {
 	network := s.RangeOf(u).Network
 	if all && u.IsAdmin() {
 		network = ""
@@ -214,6 +240,7 @@ func (s *Server) LabViews(ctx context.Context, u *store.User, all bool) ([]LabVi
 		}
 		if m := metas[l.Project]; m != nil {
 			v.Created, v.Expires, v.Expired = &m.Created, m.Expires, m.Expired
+			v.Egress = m.Egress && u.IsAdmin()
 		}
 		out = append(out, v)
 	}
@@ -226,6 +253,8 @@ func (s *Server) background(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	s.expire(ctx)
+	pruned := time.Now()
+	s.pruneAudit()
 	for {
 		select {
 		case <-ctx.Done():
@@ -233,7 +262,24 @@ func (s *Server) background(ctx context.Context) {
 		case <-tick.C:
 			s.expire(ctx)
 			_ = s.DB.PruneSessions()
+			if time.Since(pruned) >= 24*time.Hour {
+				pruned = time.Now()
+				s.pruneAudit()
+			}
 		}
+	}
+}
+
+// pruneAudit deletes audit events older than the retention setting.
+func (s *Server) pruneAudit() {
+	if s.S.AuditRetention <= 0 {
+		return
+	}
+	n, err := s.DB.PruneAudit(s.S.AuditRetention)
+	if err != nil {
+		s.event(nil, Event{Name: "audit.prune", Result: Failure, Detail: map[string]any{"error": err.Error()}})
+	} else if n > 0 {
+		s.event(nil, Event{Name: "audit.prune", Detail: map[string]any{"deleted": n, "retention": s.S.AuditRetention.String()}})
 	}
 }
 
@@ -241,7 +287,7 @@ func (s *Server) background(ctx context.Context) {
 func (s *Server) expire(ctx context.Context) {
 	metas, err := s.DB.LabMetas()
 	if err != nil {
-		s.Log.Printf("expiry: %v", err)
+		s.event(nil, Event{Name: "lab.expire", Result: Failure, Level: slog.LevelError, Detail: map[string]any{"error": err.Error()}})
 		return
 	}
 	now := time.Now().Unix()
@@ -256,7 +302,7 @@ func (s *Server) expire(ctx context.Context) {
 	}
 	labs, err := s.E.Labs(ctx, "")
 	if err != nil {
-		s.Log.Printf("expiry: %v", err)
+		s.event(nil, Event{Name: "lab.expire", Result: Failure, Level: slog.LevelError, Detail: map[string]any{"error": err.Error()}})
 		return
 	}
 	byProject := map[string]*lab.Lab{}
@@ -269,8 +315,13 @@ func (s *Server) expire(ctx context.Context) {
 			_ = s.DB.ForgetLab(m.Project)
 			continue
 		}
+		// Look again: the owner may have extended or redeployed it since.
+		cur, err := s.DB.Lab(m.Project)
+		if err != nil || cur.Expired || cur.Expires == nil || *cur.Expires != *m.Expires ||
+			cur.Created != m.Created || *cur.Expires > time.Now().Unix() {
+			continue
+		}
 		action := s.S.ExpiryAction
-		var err error
 		if action == "remove" {
 			err = s.E.Remove(ctx, m.Project, true, nil)
 			if err == nil {
@@ -284,22 +335,27 @@ func (s *Server) expire(ctx context.Context) {
 				_ = s.DB.MarkExpired(m.Project)
 			}
 		}
+		ev := Event{Name: "lab.expire", Target: l.Label(), Lab: l.Project, Network: l.Network, Owner: s.OwnerOf(l),
+			Env: l.Path, Hidden: l.Hidden, Detail: map[string]any{"action": action}}
 		if err != nil {
-			s.Log.Printf("expiry of %s: %v", m.Project, err)
-			continue
+			ev.Result, ev.Level, ev.Detail["error"] = Failure, slog.LevelError, err.Error()
 		}
-		s.DB.Log("system", "", "expire", l.Label(), action)
+		s.event(nil, ev)
 	}
 }
 
 // memoryOK reports whether the host has enough free memory for a user's
 // deployment.
-func (s *Server) memoryOK(u *store.User) error {
+func (s *Server) memoryOK(r *http.Request, u *store.User) error {
 	if u.IsAdmin() || s.S.MinFreeMemoryMB <= 0 {
 		return nil
 	}
 	_, avail := HostMemory()
 	if avail > 0 && avail < int64(s.S.MinFreeMemoryMB)<<20 {
+		if !s.rateLimited("low_memory", 5*time.Minute) {
+			s.event(r, Event{Name: "resource.low_memory", Result: Denied, Reason: "low_memory",
+				Detail: map[string]any{"available_mb": avail >> 20, "min_free_mb": s.S.MinFreeMemoryMB}})
+		}
 		return lab.Errorf("the host is low on memory (%d MiB free); try again later or remove a lab", avail>>20)
 	}
 	return nil

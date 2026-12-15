@@ -13,8 +13,9 @@ import (
 
 // Limits.
 const (
-	MaxKept  = 200
-	MaxLines = 5000
+	MaxKept   = 200
+	MaxLines  = 5000
+	MaxQueued = 1000 // queued jobs of everyone
 )
 
 // Job states.
@@ -26,21 +27,28 @@ const (
 	Cancelled = "cancelled"
 )
 
+// Errors of Run.
+var (
+	ErrQueueFull = errors.New("too many queued jobs; try again later")
+	ErrUserLimit = errors.New("you have too many jobs queued; wait for them to finish")
+)
+
 // Func is the work of a job. Output written to out is kept line by line.
 type Func func(ctx context.Context, out *Output) error
 
 // Job is one background action.
 type Job struct {
-	ID       int64      `json:"id"`
-	UserID   int64      `json:"user_id"`
-	User     string     `json:"user"`
-	Title    string     `json:"title"`
-	Status   string     `json:"status"`
-	Error    string     `json:"error,omitempty"`
-	Created  time.Time  `json:"created"`
-	Started  *time.Time `json:"started,omitempty"`
-	Finished *time.Time `json:"finished,omitempty"`
-	Lines    int        `json:"lines"`
+	ID        int64      `json:"id"`
+	UserID    int64      `json:"user_id"`
+	User      string     `json:"user"`
+	Title     string     `json:"title"`
+	Status    string     `json:"status"`
+	Error     string     `json:"error,omitempty"`
+	Created   time.Time  `json:"created"`
+	Started   *time.Time `json:"started,omitempty"`
+	Finished  *time.Time `json:"finished,omitempty"`
+	Lines     int        `json:"lines"`
+	RequestID string     `json:"request_id,omitempty"`
 
 	fn     Func
 	out    *Output
@@ -52,6 +60,17 @@ type Output struct {
 	mu      sync.Mutex
 	lines   []string
 	partial []byte
+	filter  func(string) string
+}
+
+// SetFilter changes every line written from now on; a line it turns into
+// "" is dropped. It returns the previous filter (nil: none).
+func (o *Output) SetFilter(f func(string) string) func(string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	old := o.filter
+	o.filter = f
+	return old
 }
 
 // Write splits text into lines.
@@ -64,19 +83,26 @@ func (o *Output) Write(p []byte) (int, error) {
 		if i < 0 {
 			break
 		}
-		line := string(data[:i])
+		o.add(string(data[:i]))
 		data = data[i+1:]
-		if line == "" {
-			continue
-		}
-		if len(o.lines) < MaxLines {
-			o.lines = append(o.lines, line)
-		} else if len(o.lines) == MaxLines {
-			o.lines = append(o.lines, "... output truncated")
-		}
 	}
 	o.partial = append([]byte(nil), data...)
 	return len(p), nil
+}
+
+// add keeps one line; called with o.mu held.
+func (o *Output) add(line string) {
+	if line != "" && o.filter != nil {
+		line = o.filter(line)
+	}
+	if line == "" {
+		return
+	}
+	if len(o.lines) < MaxLines {
+		o.lines = append(o.lines, line)
+	} else if len(o.lines) == MaxLines {
+		o.lines = append(o.lines, "... output truncated")
+	}
 }
 
 // Printf writes one formatted line.
@@ -87,8 +113,8 @@ func (o *Output) Printf(format string, args ...any) {
 func (o *Output) flush() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if len(o.partial) > 0 && len(o.lines) < MaxLines {
-		o.lines = append(o.lines, string(o.partial))
+	if len(o.partial) > 0 {
+		o.add(string(o.partial))
 	}
 	o.partial = nil
 }
@@ -103,44 +129,64 @@ func (o *Output) Since(n int) ([]string, int) {
 	return append([]string(nil), o.lines[n:]...), len(o.lines)
 }
 
-// Runner runs jobs: up to Workers at a time, one at a time per user.
+// Spec describes a job to run.
+type Spec struct {
+	UserID    int64
+	User      string
+	Title     string
+	RequestID string
+	Limit     int // most queued and running jobs of the user, 0 = no limit
+}
+
+// Runner runs jobs: up to Workers at a time, one at a time per user. A
+// worker takes the oldest queued job of a user who has none running, so one
+// user's backlog never holds up everyone else.
 type Runner struct {
-	mu      sync.Mutex
-	jobs    []*Job
-	byID    map[int64]*Job
-	next    int64
-	queue   chan *Job
-	perUser map[int64]*sync.Mutex
-	// OnFinish is called after each job (e.g. to refresh caches).
+	mu     sync.Mutex
+	ready  *sync.Cond // a queued job may have become runnable
+	jobs   []*Job
+	byID   map[int64]*Job
+	next   int64
+	busy   map[int64]bool // users with a running job
+	queued int
+	// OnFinish is called after each job that ran (e.g. to refresh caches).
 	OnFinish func(*Job)
 }
 
 // NewRunner starts a runner with the given number of workers.
 func NewRunner(workers int) *Runner {
-	r := &Runner{byID: map[int64]*Job{}, queue: make(chan *Job, 1000), perUser: map[int64]*sync.Mutex{}}
+	r := &Runner{byID: map[int64]*Job{}, busy: map[int64]bool{}}
+	r.ready = sync.NewCond(&r.mu)
 	for i := 0; i < max(1, workers); i++ {
 		go r.work()
 	}
 	return r
 }
 
-// Submit queues a job.
+// Submit queues a job without a per-user limit.
 func (r *Runner) Submit(userID int64, user, title string, fn Func) (*Job, error) {
+	return r.Run(Spec{UserID: userID, User: user, Title: title}, fn)
+}
+
+// Run queues a job. It fails with ErrQueueFull or ErrUserLimit.
+func (r *Runner) Run(spec Spec, fn Func) (*Job, error) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.queued >= MaxQueued {
+		return nil, ErrQueueFull
+	}
+	if spec.Limit > 0 && r.active(spec.UserID) >= spec.Limit {
+		return nil, ErrUserLimit
+	}
 	r.next++
-	job := &Job{ID: r.next, UserID: userID, User: user, Title: title, Status: Queued,
-		Created: time.Now().UTC(), fn: fn, out: &Output{}}
+	job := &Job{ID: r.next, UserID: spec.UserID, User: spec.User, Title: spec.Title, Status: Queued,
+		Created: time.Now().UTC(), RequestID: spec.RequestID, fn: fn, out: &Output{}}
 	r.jobs = append(r.jobs, job)
 	r.byID[job.ID] = job
+	r.queued++
 	r.trim()
-	r.mu.Unlock()
-	select {
-	case r.queue <- job:
-		return job, nil
-	default:
-		r.finish(job, Failed, errors.New("too many queued jobs"))
-		return nil, errors.New("too many queued jobs; try again later")
-	}
+	r.ready.Broadcast()
+	return job, nil
 }
 
 func (r *Runner) trim() {
@@ -154,30 +200,30 @@ func (r *Runner) trim() {
 	}
 }
 
-func (r *Runner) userLock(id int64) *sync.Mutex {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.perUser[id] == nil {
-		r.perUser[id] = &sync.Mutex{}
+// take waits for the oldest queued job of a user with nothing running.
+// Called with r.mu held.
+func (r *Runner) take() *Job {
+	for {
+		for _, j := range r.jobs {
+			if j.Status == Queued && !r.busy[j.UserID] {
+				return j
+			}
+		}
+		r.ready.Wait()
 	}
-	return r.perUser[id]
 }
 
 func (r *Runner) work() {
-	for job := range r.queue {
-		lock := r.userLock(job.UserID)
-		lock.Lock()
+	for {
 		r.mu.Lock()
-		if job.Status != Queued {
-			r.mu.Unlock()
-			lock.Unlock()
-			continue
-		}
+		job := r.take()
 		ctx, cancel := context.WithCancel(context.Background())
 		job.cancel = cancel
 		job.Status = Running
 		t := time.Now().UTC()
 		job.Started = &t
+		r.busy[job.UserID] = true
+		r.queued--
 		r.mu.Unlock()
 
 		err := safeRun(ctx, job)
@@ -190,7 +236,10 @@ func (r *Runner) work() {
 		}
 		cancel()
 		r.finish(job, status, err)
-		lock.Unlock()
+		r.mu.Lock()
+		delete(r.busy, job.UserID)
+		r.ready.Broadcast() // the user's next job may run now
+		r.mu.Unlock()
 	}
 }
 
@@ -255,30 +304,63 @@ func (r *Runner) Get(id int64, n int) (Job, []string, bool) {
 	return c, lines, true
 }
 
-// Cancel stops a queued or running job.
-func (r *Runner) Cancel(id int64) bool {
-	r.mu.Lock()
-	j := r.byID[id]
-	if j == nil {
-		r.mu.Unlock()
-		return false
-	}
+// cancelJob stops a queued or running job; called with r.mu held.
+func (r *Runner) cancelJob(j *Job) bool {
 	switch j.Status {
 	case Queued:
 		j.Status = Cancelled
 		t := time.Now().UTC()
 		j.Finished = &t
+		r.queued--
+		return true
 	case Running:
 		j.cancel()
+		return true
 	}
-	r.mu.Unlock()
+	return false
+}
+
+// Cancel stops a queued or running job.
+func (r *Runner) Cancel(id int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	j := r.byID[id]
+	if j == nil {
+		return false
+	}
+	r.cancelJob(j)
 	return true
+}
+
+// CancelUser stops every queued and running job of a user and returns how
+// many there were.
+func (r *Runner) CancelUser(userID int64) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, j := range r.jobs {
+		if j.UserID == userID && r.cancelJob(j) {
+			n++
+		}
+	}
+	return n
+}
+
+// Running reports whether a user has a job running.
+func (r *Runner) Running(userID int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.busy[userID]
 }
 
 // Active counts queued and running jobs of a user (0 = all).
 func (r *Runner) Active(userID int64) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.active(userID)
+}
+
+func (r *Runner) active(userID int64) int {
 	n := 0
 	for _, j := range r.jobs {
 		if (userID == 0 || j.UserID == userID) && (j.Status == Queued || j.Status == Running) {

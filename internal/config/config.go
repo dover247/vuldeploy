@@ -81,6 +81,10 @@ type Settings struct {
 	UserRiskyEnvs   bool          // may users deploy privileged environments
 	MinFreeMemoryMB int           // refuse user deploys below this
 
+	// Sessions and the audit log.
+	SessionIdle    time.Duration // a login unused this long ends (0 = never)
+	AuditRetention time.Duration // audit events are kept this long (0 = forever)
+
 	ConfigFile string
 	Origins    map[string]string
 }
@@ -97,6 +101,7 @@ var keys = []key{
 	{"listen", "str"}, {"public_url", "str"}, {"user_memory", "str"},
 	{"user_max_labs", "int"}, {"lab_ttl", "dur"}, {"expiry_action", "str"},
 	{"user_risky_envs", "bool"}, {"min_free_memory_mb", "int"},
+	{"session_idle", "dur"}, {"audit_retention", "dur"},
 }
 
 // Keys returns the setting names in display order.
@@ -164,6 +169,7 @@ func defaults(env map[string]string) map[string]any {
 		"public_url": "", "user_memory": "2g", "user_max_labs": int64(3),
 		"lab_ttl": "8h", "expiry_action": "stop", "user_risky_envs": false,
 		"min_free_memory_mb": int64(1024),
+		"session_idle":       "12h", "audit_retention": "365d",
 	}
 }
 
@@ -300,8 +306,10 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	set(&s.PublicURL, "public_url")
 	set(&s.UserMemory, "user_memory")
 	set(&s.ExpiryAction, "expiry_action")
-	var ttl string
+	var ttl, idle, retention string
 	set(&ttl, "lab_ttl")
+	set(&idle, "session_idle")
+	set(&retention, "audit_retention")
 	if err != nil {
 		return nil, err
 	}
@@ -346,6 +354,12 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	} else if s.LabTTL, perr = time.ParseDuration(ttl); perr != nil || s.LabTTL < 0 {
 		return nil, fail("lab_ttl", "must be a duration such as 8h or 30m, or 0")
 	}
+	if s.SessionIdle, perr = ParseDays(idle); perr != nil {
+		return nil, fail("session_idle", "must be a duration such as 12h or 30m, or 0")
+	}
+	if s.AuditRetention, perr = ParseDays(retention); perr != nil {
+		return nil, fail("audit_retention", "must be a duration such as 365d or 720h, or 0")
+	}
 	if s.ExpiryAction != "stop" && s.ExpiryAction != "remove" {
 		return nil, fail("expiry_action", `must be "stop" or "remove"`)
 	}
@@ -353,6 +367,36 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 		return nil, fail("network", "use letters, digits, '-' and '_'")
 	}
 	return s, nil
+}
+
+// ParseDays parses a duration such as 12h, 30m or 365d; "" and "0" are 0.
+func ParseDays(v string) (time.Duration, error) {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "0" {
+		return 0, nil
+	}
+	if days, ok := strings.CutSuffix(v, "d"); ok {
+		n, err := strconv.Atoi(days)
+		if err != nil || n < 0 || n > 100*365 {
+			return 0, fmt.Errorf("invalid duration %q", v)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("invalid duration %q", v)
+	}
+	return d, nil
+}
+
+func showDays(d time.Duration) string {
+	switch {
+	case d == 0:
+		return "0"
+	case d%(24*time.Hour) == 0:
+		return strconv.Itoa(int(d/(24*time.Hour))) + "d"
+	}
+	return ShortDuration(d)
 }
 
 var nameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`)
@@ -376,6 +420,8 @@ func (s *Settings) Values() map[string]string {
 		"expiry_action":      s.ExpiryAction,
 		"user_risky_envs":    strconv.FormatBool(s.UserRiskyEnvs),
 		"min_free_memory_mb": strconv.Itoa(s.MinFreeMemoryMB),
+		"session_idle":       showDays(s.SessionIdle),
+		"audit_retention":    showDays(s.AuditRetention),
 	}
 }
 
@@ -411,6 +457,8 @@ const Template = `# vuldeploy configuration. Every key is optional; remove the l
 # expiry_action = "stop"     # or "remove"
 # user_risky_envs = false    # let users deploy privileged environments
 # min_free_memory_mb = 1024  # refuse user deploys when the host has less
+# session_idle = "12h"       # a login unused this long ends (logins last 7 days at most)
+# audit_retention = "365d"   # audit events older than this are deleted, 0 = keep
 `
 
 // WriteTemplate writes Template to path.

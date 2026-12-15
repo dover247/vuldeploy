@@ -42,7 +42,13 @@ func (s *Server) createFirstAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
+	name := strings.ToLower(strings.TrimSpace(r.PostForm.Get("username")))
+	actor, raw := actorName(name)
+	refuse := func(reason string) {
+		s.event(r, Event{Name: "setup.attempt", Result: Denied, Reason: reason, Actor: actor, ActorRaw: raw})
+	}
 	if !s.SetupOpen() {
+		refuse("window_closed")
 		redirect(w, "/")
 		return
 	}
@@ -50,23 +56,28 @@ func (s *Server) createFirstAdmin(w http.ResponseWriter, r *http.Request) {
 	s.setupMu.Lock()
 	defer s.setupMu.Unlock()
 	if n, err := s.DB.CountUsers(); err != nil || n > 0 {
+		refuse("already_configured")
 		redirect(w, "/")
 		return
 	}
-	name := strings.ToLower(strings.TrimSpace(r.PostForm.Get("username")))
+	s.bcrypt <- struct{}{}
 	u, err := s.DB.CreateUser(name, r.PostForm.Get("password"), store.RoleAdmin, false)
+	<-s.bcrypt
 	if err != nil {
+		s.event(r, Event{Name: "setup.attempt", Result: Failure, Reason: "invalid", Actor: actor, ActorRaw: raw})
 		redirect(w, "/?setup=invalid")
 		return
 	}
-	s.DB.Log(u.Username, ip, "user-add", u.Username, "first admin, from the setup page")
+	s.mu.Lock()
+	s.setupUntil = time.Time{} // done: closed for good
+	s.mu.Unlock()
 	token, err := s.DB.CreateSession(u.ID, ip, r.UserAgent())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: Cookie, Value: token, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, MaxAge: int(store.SessionTTL / time.Second),
-		Secure: r.TLS != nil})
+	infoOf(r).user = u
+	s.event(r, Event{Name: "setup.first_admin", Target: u.Username})
+	s.setSession(w, r, token)
 	redirect(w, "/")
 }
