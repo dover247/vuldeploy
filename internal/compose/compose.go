@@ -6,8 +6,10 @@ package compose
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/dover247/vuldeploy/internal/catalog"
@@ -180,37 +182,6 @@ func ServiceAliases(alias, service string, primary bool) []string {
 	return names
 }
 
-// SecurityWarnings lists settings that weaken container isolation.
-func SecurityWarnings(cfg Config) []string {
-	var out []string
-	svcs := services(cfg)
-	for _, name := range sortedKeys(svcs) {
-		svc := svcs[name]
-		if b, _ := svc["privileged"].(bool); b {
-			out = append(out, fmt.Sprintf("service %q runs privileged", name))
-		}
-		if caps := list(svc["cap_add"]); len(caps) > 0 {
-			names := make([]string, len(caps))
-			for i, c := range caps {
-				names[i] = str(c)
-			}
-			out = append(out, fmt.Sprintf("service %q adds capabilities: %s", name, strings.Join(names, ", ")))
-		}
-		for _, v := range list(svc["volumes"]) {
-			source := ""
-			if m, ok := v.(map[string]any); ok {
-				source = str(m["source"])
-			} else {
-				source = strings.SplitN(str(v), ":", 2)[0]
-			}
-			if strings.HasSuffix(source, "docker.sock") {
-				out = append(out, fmt.Sprintf("service %q mounts the Docker socket", name))
-			}
-		}
-	}
-	return out
-}
-
 func serviceNetworks(svc map[string]any) map[string]any {
 	switch n := svc["networks"].(type) {
 	case nil:
@@ -263,8 +234,28 @@ type Options struct {
 	Hidden  bool   // practice lab: services are named svcN
 	Egress  bool   // let the project's own networks reach the internet
 	Memory  string // memory limit per container ("" = none)
-	// ForceMemory replaces memory limits the environment sets itself.
+	// ForceMemory replaces the memory, pid and CPU limits the environment
+	// sets itself, and turns off swap (memswap_limit = Memory).
 	ForceMemory bool
+	PidsLimit   int    // processes per container (0 = none)
+	CPUs        string // CPUs per container, e.g. "1.0" ("" or "0" = none)
+	// User deploys for a range user: every network is internal whatever
+	// Egress says, external networks are refused, and the environment's
+	// own labels are dropped (they could steer a reverse proxy or pass the
+	// lab off as another).
+	User bool
+}
+
+// cpus parses Options.CPUs; 0 means no limit.
+func cpus(s string) (float64, error) {
+	if s == "" {
+		return 0, nil
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || !(v >= 0) || math.IsInf(v, 0) {
+		return 0, &Error{fmt.Sprintf("invalid CPU limit %q; use e.g. 1.5", s)}
+	}
+	return v, nil
 }
 
 // AddressVars are the variables some environments use to learn the address
@@ -289,8 +280,13 @@ func AddressEnv(alias string) []string {
 //     <service>.<alias>, and the primary one also as <alias>;
 //   - every service carries vuldeploy.* labels;
 //   - AddressVars in a service's environment are set to the alias;
+//   - memory, pid and CPU limits are set (see Options);
 //   - services wait for one-shot initialisers to finish (see orderInits).
 func BuildRangeConfig(cfg Config, envPath string, o Options) (Config, error) {
+	cpuLimit, err := cpus(o.CPUs)
+	if err != nil {
+		return nil, err
+	}
 	out := deepCopy(cfg)
 	out["name"] = o.Project
 	svcs := services(out)
@@ -326,7 +322,11 @@ func BuildRangeConfig(cfg Config, envPath string, o Options) (Config, error) {
 		if d == nil {
 			d = map[string]any{}
 		}
-		if ext, _ := d["external"].(bool); !ext && !o.Egress {
+		ext, _ := d["external"].(bool)
+		if ext && o.User {
+			return nil, &Error{fmt.Sprintf("network %q is external, which labs on a user's range cannot join", name)}
+		}
+		if !ext && (!o.Egress || o.User) {
 			d["internal"] = true
 		}
 		networks[name] = d
@@ -359,16 +359,11 @@ func BuildRangeConfig(cfg Config, envPath string, o Options) (Config, error) {
 				}
 			}
 		}
-		if o.Memory != "" && (o.ForceMemory || str(svc["mem_limit"]) == "") {
-			svc["mem_limit"] = o.Memory
-			if o.ForceMemory {
-				delete(svc, "memswap_limit")
-				if deploy, ok := svc["deploy"].(map[string]any); ok {
-					delete(deploy, "resources")
-				}
-			}
-		}
+		setLimits(svc, o, cpuLimit)
 		l := labels(svc)
+		if o.User {
+			l = map[string]any{}
+		}
 		l[LabelEnv] = envPath
 		l[LabelNetwork] = o.Network
 		l[LabelPorts] = strings.Join(exposed[name], ",")
@@ -387,6 +382,28 @@ func BuildRangeConfig(cfg Config, envPath string, o Options) (Config, error) {
 		}
 	}
 	return out, nil
+}
+
+// setLimits applies the memory, pid and CPU limits of o to a service.
+func setLimits(svc map[string]any, o Options, cpuLimit float64) {
+	if o.ForceMemory {
+		delete(svc, "memswap_limit")
+		if deploy, ok := svc["deploy"].(map[string]any); ok {
+			delete(deploy, "resources")
+		}
+	}
+	if o.Memory != "" && (o.ForceMemory || str(svc["mem_limit"]) == "") {
+		svc["mem_limit"] = o.Memory
+		if o.ForceMemory {
+			svc["memswap_limit"] = o.Memory // no swap on top of the limit
+		}
+	}
+	if o.PidsLimit > 0 && (o.ForceMemory || svc["pids_limit"] == nil) {
+		svc["pids_limit"] = o.PidsLimit
+	}
+	if cpuLimit > 0 && (o.ForceMemory || svc["cpus"] == nil) {
+		svc["cpus"] = cpuLimit
+	}
 }
 
 // initName matches one-shot services that prepare others: airflow-init,

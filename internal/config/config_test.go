@@ -16,18 +16,43 @@ func TestShortDuration(t *testing.T) {
 }
 
 func TestValidMemory(t *testing.T) {
-	for _, ok := range []string{"512m", "2g", "1G", "100000k"} {
+	for _, ok := range []string{"512m", "2g", "1G", "100000k", "6m", "6291456", "8589934591g"} {
 		if !ValidMemory(ok) {
 			t.Errorf("%s should be valid", ok)
 		}
 	}
-	for _, bad := range []string{"", "lots", "2gb", "-1g", "g"} {
-		if ValidMemory(bad) {
-			t.Errorf("%s should be invalid", bad)
+	// 0 would remove the limit; below 6m Docker refuses; 8589934592g is
+	// 2^63 bytes, past int64.
+	for _, bad := range []string{"", "lots", "2gb", "-1g", "g", "0", "0g", "0.0m", "5m", "1k", "6291455b",
+		"8589934592g", "9999999999999999999999g", "99999999999999999999"} {
+		if ValidMemory(bad) || MemoryBytes(bad) != 0 {
+			t.Errorf("%s should be invalid (bytes %d)", bad, MemoryBytes(bad))
 		}
 	}
-	if MemoryBytes("2g") != 2<<30 || MemoryBytes("512m") != 512<<20 {
+	if MemoryBytes("2g") != 2<<30 || MemoryBytes("512m") != 512<<20 || MemoryBytes("6m") != MinMemory {
 		t.Error("MemoryBytes")
+	}
+}
+
+func TestUserLimits(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Load(Options{Config: "/nonexistent.toml", StateDir: dir}, map[string]string{})
+	if err != nil || s.UserPids != 512 || s.UserCPUs != "1.0" {
+		t.Fatalf("defaults: %+v %v", s, err)
+	}
+	file := filepath.Join(dir, "c.toml")
+	_ = os.WriteFile(file, []byte("user_pids = 0\nuser_cpus = 2.5\n"), 0o600)
+	if s, err = Load(Options{Config: file, StateDir: dir}, map[string]string{}); err != nil || s.UserPids != 0 || s.UserCPUs != "2.5" {
+		t.Fatalf("file: %+v %v", s, err)
+	}
+	for _, text := range []string{"user_pids = -1", "user_cpus = \"lots\"", "user_cpus = -1", "user_memory = \"0\"", "user_memory = \"99999999999g\""} {
+		_ = os.WriteFile(file, []byte(text), 0o600)
+		if _, err := Load(Options{Config: file, StateDir: dir}, map[string]string{}); err == nil {
+			t.Errorf("%q: want an error", text)
+		}
+	}
+	if v := s.Values(); v["user_pids"] != "0" || v["user_cpus"] != "2.5" {
+		t.Errorf("Values = %v", v)
 	}
 }
 

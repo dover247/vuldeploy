@@ -136,8 +136,52 @@ func TestBuildMemory(t *testing.T) {
 	if svc(out, "db")["mem_limit"] != "1g" {
 		t.Error("ForceMemory did not override")
 	}
-	if _, ok := svc(out, "db")["memswap_limit"]; ok {
-		t.Error("memswap_limit kept with ForceMemory")
+	if svc(out, "db")["memswap_limit"] != "1g" {
+		t.Error("ForceMemory must turn off swap (memswap_limit = mem_limit)")
+	}
+}
+
+func TestBuildPidsAndCPUs(t *testing.T) {
+	cfg := sample()
+	svc(cfg, "db")["pids_limit"] = 100000.0
+	svc(cfg, "db")["cpus"] = 16.0
+	svc(cfg, "db")["deploy"] = map[string]any{"resources": map[string]any{"limits": map[string]any{"pids": 99999.0}}}
+	out := build(t, cfg, Options{Memory: "1g", ForceMemory: true, PidsLimit: 512, CPUs: "1.0"})
+	for _, name := range []string{"web", "db"} {
+		s := svc(out, name)
+		if s["pids_limit"] != 512 || s["cpus"] != 1.0 || s["memswap_limit"] != "1g" {
+			t.Errorf("%s limits = pids %v, cpus %v, memswap %v", name, s["pids_limit"], s["cpus"], s["memswap_limit"])
+		}
+	}
+	if d := svc(out, "db")["deploy"].(map[string]any); d["resources"] != nil {
+		t.Error("deploy.resources kept with ForceMemory")
+	}
+	out = build(t, cfg, Options{PidsLimit: 512, CPUs: "0"})
+	if svc(out, "db")["pids_limit"] != 100000.0 || svc(out, "web")["pids_limit"] != 512 {
+		t.Error("without ForceMemory, pids should only fill in missing limits")
+	}
+	if _, ok := svc(out, "web")["cpus"]; ok {
+		t.Error("CPUs 0 must set no limit")
+	}
+	if _, err := BuildRangeConfig(cfg, "x/y", Options{Project: "p", Network: "n", Alias: "a", CPUs: "lots"}); err == nil {
+		t.Error("invalid CPUs accepted")
+	}
+}
+
+func TestBuildForUser(t *testing.T) {
+	cfg := sample()
+	svc(cfg, "web")["labels"] = map[string]any{"traefik.enable": "true", LabelProject: "vdu-bob-x"}
+	out := build(t, cfg, Options{User: true, Egress: true, Owner: "alice"})
+	if out["networks"].(map[string]any)["default"].(map[string]any)["internal"] != true {
+		t.Error("a user's lab network must be internal even with Egress")
+	}
+	l := svc(out, "web")["labels"].(map[string]any)
+	if _, ok := l["traefik.enable"]; ok || l[LabelProject] != nil || l[LabelOwner] != "alice" {
+		t.Errorf("user labels = %v", l)
+	}
+	cfg["networks"] = map[string]any{"default": map[string]any{"name": "frontend", "external": true}}
+	if _, err := BuildRangeConfig(cfg, "x/y", Options{Project: "p", Network: "n", Alias: "a", User: true}); err == nil {
+		t.Error("external network accepted for a user")
 	}
 }
 
@@ -188,19 +232,6 @@ func TestPublishedMap(t *testing.T) {
 	want := map[string]Published{"8080": {"web", "80"}, "10022": {"web", "22"}, "9000": {"web", "9000"}}
 	if got := PublishedMap(cfg); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
-	}
-}
-
-func TestSecurityWarnings(t *testing.T) {
-	cfg := Config{"services": map[string]any{"docker": map[string]any{
-		"privileged": true,
-		"volumes":    []any{map[string]any{"type": "bind", "source": "/var/run/docker.sock", "target": "/var/run/docker.sock"}},
-	}}}
-	if w := SecurityWarnings(cfg); len(w) != 2 {
-		t.Fatalf("warnings = %v", w)
-	}
-	if w := SecurityWarnings(sample()); len(w) != 0 {
-		t.Fatalf("warnings = %v", w)
 	}
 }
 
