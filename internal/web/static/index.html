@@ -140,6 +140,9 @@
     <li>Only running labs count towards your lab limit. Stopped labs don't.</li>
     <li>Labs expire. The card counts down, and you get a warning ten minutes before. An expired lab is stopped, or
       removed if your admin set it up that way. <b>Start</b> it again to keep going.</li>
+    <li>Each lab container gets capped memory, CPU and processes.</li>
+    <li>You can have up to 5 jobs queued or running at once.</li>
+    <li>Your login ends after a period without use (12 hours by default). Repeated wrong passwords lock the account for 15 minutes.</li>
     <li>Your exact limits are on <a href="#account">Account</a>.</li>
   </ul>
 
@@ -158,7 +161,11 @@
         disable or delete accounts. <b>Quota</b> sets one user's limits on running labs and memory. Deleting a user
         removes their labs and range.</li>
       <li><b>All labs</b>: every range's labs and resource use, filtered by owner.</li>
-      <li><b>Audit log</b>: logins, deploys, removals and admin actions, filtered by user or action.</li>
+      <li><b>Audit log</b>: every login, denial and action, with filters by user, event, IP, result and time.
+        <b>Export</b> downloads them as JSON lines. The same events go to the container's output for your log
+        system.</li>
+      <li><b>Containing a user</b>: <b>Contain</b> disables the account, signs it out everywhere, cancels its jobs
+        and stops its labs. <b>Sessions</b> lists a user's logins so you can end one.</li>
       <li><b>System</b>: check for and apply Vulhub updates, list or remove unused images, and see each setting and
         where its value comes from. Change settings in the config file, then restart the container.</li>
       <li><b>Deploying as an admin</b>: labs go on the shared admin range, and you can give them internet access and
@@ -178,6 +185,7 @@
       them with internet access.</td></tr>
     <tr><td><b>A lab runs but misbehaves</b></td><td>Check <b>Logs</b>, then <b>Reset</b> it.</td></tr>
     <tr><td><b>Lab limit reached</b></td><td>Stop or remove a lab, or ask an admin to raise your limit.</td></tr>
+    <tr><td><b>Too many jobs queued</b></td><td>Wait for your running jobs to finish on <a href="#jobs">Jobs</a>.</td></tr>
     <tr><td><b>Deploy greyed out</b></td><td>The environment needs weakened isolation. Ask an admin.</td></tr>
   </table>
 </template>

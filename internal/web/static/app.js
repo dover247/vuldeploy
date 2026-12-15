@@ -1325,13 +1325,13 @@ async function viewAudit() {
       : /deploy|create|login$/.test(e.action) ? "ok" : /remove|delete|destroy|expire|prune|contain|disable/.test(e.action) ? "warn" : "";
     put(holder, table(["Time", "User", "IP", "Event", "Target", "Detail"], events.map(e => h("tr", {},
       h("td", { title: ago(e.time), class: "tight" }, when(e.time)), h("td", { class: "tight" }, e.user), h("td", { class: "mono small tight" }, e.ip || "-"),
-      h("td", { class: "tight" }, pill(e.action, tone(e))), h("td", {}, e.target || "-"),
+      h("td", { class: "tight" }, h("span", { class: "pill event " + tone(e) }, e.action)), h("td", {}, e.target || "-"),
       h("td", { class: "muted small" }, e.detail || ""))), "No events."),
       page.length >= 100 ? h("div", { class: "pager" }, btn("Older events", () => load(true), { cls: "sm", ic: "down" })) : null);
   };
   setTitle("Audit log", "Who did what, and when");
   setView(h("form", { class: "filters", onsubmit: ev => { ev.preventDefault(); load(false); } },
-    user, action, ip, result, since, until, h("button", { class: "btn", type: "submit" }, icon("search"), "Filter"),
+    user, action, ip, result, h("label", { class: "inline-field" }, h("span", {}, "From"), since), h("label", { class: "inline-field" }, h("span", {}, "To"), until), h("button", { class: "btn", type: "submit" }, icon("search"), "Filter"),
     btn("Export", exportLog, { ic: "download", title: "Download the matching events as JSON lines" })), holder);
   load(false);
 }

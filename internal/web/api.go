@@ -708,15 +708,9 @@ func (s *Server) apiAction(w http.ResponseWriter, r *http.Request, u *store.User
 	}
 }
 
-// minMemory is Docker's smallest memory limit; "0" would remove the limit.
-const minMemory = 6 << 20
-
 func checkMemory(v string) error {
 	if !config.ValidMemory(v) {
-		return lab.Errorf("invalid memory size %q; use e.g. 512m or 2g", v)
-	}
-	if config.MemoryBytes(v) < minMemory {
-		return lab.Errorf("memory must be at least 6m")
+		return lab.Errorf("invalid memory size %q; use at least 6m, e.g. 512m or 2g", v)
 	}
 	return nil
 }

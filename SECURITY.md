@@ -9,9 +9,16 @@ runs on as a lab machine.
   `/var/run/docker.sock`. Web admins, anyone who can `docker exec`
   into the container, and anyone who can run the CLI have root on the host.
 - **Users are confined, not sandboxed.** Plain users only see and act on
-  their own range, under quotas. Their labs have no internet access, a memory
-  cap and an expiry time. By default, users cannot deploy environments that
-  need privileged mode, extra capabilities or the Docker socket.
+  their own range, under quotas. Their labs have no internet access, memory,
+  CPU and process caps, and an expiry time. Each lab runs from its own copy of
+  its environment, so a compromised lab cannot change what others deploy. By
+  default, users cannot deploy environments that weaken isolation (privileged
+  mode, extra capabilities, host namespaces, devices, host paths or external
+  networks); the check runs on the rendered Compose file and fails closed.
+- **Accounts.** Logins lock after repeated failures, per IP and per account.
+  Sessions end after 12 hours idle and 7 days at most. Admins can contain a
+  user in one step: disable the account, end its sessions, cancel its jobs and
+  stop its labs.
 - **Privileged labs can escape.** An environment that runs privileged
   (admins, or users when `user_risky_envs` is on) can take over the host
   whatever its network.
@@ -30,6 +37,10 @@ runs on as a lab machine.
   trusted lab network. Sessions use cookies, and passwords travel in the
   clear over plain HTTP.
 - Make only people you would give root to admins.
+- Ship the container's output to your log system: each security event is one
+  JSON line (`event`, `result`, `reason`, `actor`, `ip`, `request_id` and
+  more). Alert on `auth.lockout`, `authz.denied`, `user.role_change` and
+  `setup.attempt`.
 
 ## Reporting a vulnerability
 

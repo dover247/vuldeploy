@@ -95,8 +95,14 @@ machine attached to the range (for example an attack container you run on
 the `vuldeploy` network, or `vdu-<user>` for a user).
 
 **User limits** (changeable per user): 3 running labs at a time (stopped labs
-don't count), 2 GB of memory per container, no internet access, and labs stop
-after 8 hours.
+don't count), 2 GB of memory, 1 CPU and 512 processes per container, no
+internet access, and labs stop after 8 hours. Environments that weaken
+isolation (privileged mode, host namespaces, host paths, devices) are for
+admins only.
+
+**Security events:** every login, denial and action is written to the audit
+log (Audit log page, with filters and JSONL export) and to the container's
+output as one JSON line each, ready for Loki or any log collector.
 
 ## Command line
 
@@ -116,7 +122,8 @@ vuldeploy --help                # everything else
 The defaults suit most setups. `vuldeploy config` shows every setting and
 where its value comes from. To change one, add it to `/data/config.toml`
 (`docker exec -it vuldeploy vi /data/config.toml`), for example
-`lab_ttl = "4h"` or `user_max_labs = 5`, then run `docker compose restart`.
+`lab_ttl = "4h"`, `user_max_labs = 5`, `user_cpus = "2"` or
+`session_idle = "4h"`, then run `docker compose restart`.
 
 ## Known limitations
 
