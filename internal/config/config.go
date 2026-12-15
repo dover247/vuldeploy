@@ -190,7 +190,7 @@ func defaults(env map[string]string) map[string]any {
 		"lab_ttl": "8h", "expiry_action": "stop", "user_risky_envs": false,
 		"min_free_memory_mb": int64(1024),
 		"user_pids":          int64(512), "user_cpus": "1.0",
-		"session_idle":       "12h", "audit_retention": "365d",
+		"session_idle": "12h", "audit_retention": "365d",
 	}
 }
 
@@ -458,8 +458,8 @@ func (s *Settings) Values() map[string]string {
 		"user_risky_envs":    strconv.FormatBool(s.UserRiskyEnvs),
 		"min_free_memory_mb": strconv.Itoa(s.MinFreeMemoryMB),
 		"user_pids":          strconv.Itoa(s.UserPids), "user_cpus": s.UserCPUs,
-		"session_idle":       showDays(s.SessionIdle),
-		"audit_retention":    showDays(s.AuditRetention),
+		"session_idle":    showDays(s.SessionIdle),
+		"audit_retention": showDays(s.AuditRetention),
 	}
 }
 
