@@ -1073,7 +1073,9 @@ function jobStateIcon(status) {
 }
 
 async function viewJobs(arg) {
-  const list = await api("/api/jobs");
+  // Admins see everyone's jobs here; the badge in the menu counts their own.
+  const path = isAdmin() ? "/api/jobs?all=1" : "/api/jobs";
+  const list = await api(path);
   if (stale("jobs")) return;
   const ul = h("div", { class: "job-list" });
   const detail = h("div", {});
@@ -1118,7 +1120,7 @@ async function viewJobs(arg) {
   draw(list);
   if (current) open(current);
   else put(detail, empty("jobs", "No jobs yet", "Deploys, resets and updates show their live output here."));
-  every(4000, async () => draw(await api("/api/jobs").catch(() => list)));
+  every(4000, async () => draw(await api(path).catch(() => list)));
 }
 
 // Account ---------------------------------------------------------------------------
@@ -1216,7 +1218,8 @@ async function viewUsers() {
         }, { cls: "danger ghost sm", ic: "alert" }),
         self ? null : btn(null, async () => {
           if (!await ask({ title: `Delete ${u.username}?`, text: u.labs && u.role !== "admin" ? `Their ${u.labs} lab(s) and range are removed too.` : "Their progress and notes are deleted.", ok: "Delete", danger: true, ic: "trash" })) return;
-          if (await attempt(() => api(`/api/admin/users/${u.id}`, { method: "DELETE" }))) { toast(`Deleted ${u.username}`, "ok"); refreshJobsBadge(); route(); }
+          const r = await attempt(() => api(`/api/admin/users/${u.id}`, { method: "DELETE" }));
+          if (r) { toast(`Deleted ${u.username}`, r.error ? "bad" : "ok", r.error); refreshJobsBadge(); route(); }
         }, { cls: "danger ghost sm icon-only", ic: "trash", title: "Delete" })));
   });
   setTitle("Users", `${users.length} account${users.length === 1 ? "" : "s"}`);

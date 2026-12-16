@@ -153,7 +153,9 @@ or remove a lab.
 **Jobs** shows your deploys, resets and other long actions with their live
 output. Open one to read it, **Copy output** to share it with an admin, or
 **Cancel** to stop it. Your jobs run one at a time, in order. Jobs are
-cleared when vuldeploy restarts.
+cleared when vuldeploy restarts. A lab that had already started when you
+cancelled its deploy stays on the dashboard, with its expiry, so you can
+read its logs or remove it.
 
 ## Account and sessions
 

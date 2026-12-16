@@ -31,6 +31,7 @@ const (
 var (
 	ErrQueueFull = errors.New("too many queued jobs; try again later")
 	ErrUserLimit = errors.New("you have too many jobs queued; wait for them to finish")
+	ErrClosed    = errors.New("the server is shutting down")
 )
 
 // Func is the work of a job. Output written to out is kept line by line.
@@ -53,6 +54,8 @@ type Job struct {
 	fn     Func
 	out    *Output
 	cancel context.CancelFunc
+	lane   string
+	urgent bool
 }
 
 // Output collects a job's lines; it is an io.Writer.
@@ -136,31 +139,73 @@ type Spec struct {
 	Title     string
 	RequestID string
 	Limit     int // most queued and running jobs of the user, 0 = no limit
+	// Lane names the queue the job waits in: the jobs of one lane run one
+	// at a time. "" is the user's own lane. Admin actions on another
+	// account (such as containing it) use their own lane, so they do not
+	// wait behind the admin's other jobs.
+	Lane string
+	// Urgent jobs are taken before every other queued job.
+	Urgent bool
 }
 
-// Runner runs jobs: up to Workers at a time, one at a time per user. A
-// worker takes the oldest queued job of a user who has none running, so one
-// user's backlog never holds up everyone else.
+// SystemLane is a lane for admin actions on the account with this ID.
+func SystemLane(targetID int64) string { return fmt.Sprintf("system:%d", targetID) }
+
+func userLane(userID int64) string { return fmt.Sprintf("user:%d", userID) }
+
+// Runner runs jobs: up to Workers at a time, one at a time per lane (by
+// default, per user). A worker takes the oldest urgent job, else the oldest
+// queued job, of a lane with nothing running, so one user's backlog never
+// holds up everyone else.
 type Runner struct {
 	mu     sync.Mutex
 	ready  *sync.Cond // a queued job may have become runnable
 	jobs   []*Job
 	byID   map[int64]*Job
 	next   int64
-	busy   map[int64]bool // users with a running job
+	busy   map[string]bool // lanes with a running job
 	queued int
+	closed bool
+	wg     sync.WaitGroup // workers
 	// OnFinish is called after each job that ran (e.g. to refresh caches).
 	OnFinish func(*Job)
 }
 
 // NewRunner starts a runner with the given number of workers.
 func NewRunner(workers int) *Runner {
-	r := &Runner{byID: map[int64]*Job{}, busy: map[int64]bool{}}
+	r := &Runner{byID: map[int64]*Job{}, busy: map[string]bool{}}
 	r.ready = sync.NewCond(&r.mu)
 	for i := 0; i < max(1, workers); i++ {
+		r.wg.Add(1)
 		go r.work()
 	}
 	return r
+}
+
+// Close stops the runner: new jobs are refused, queued ones cancelled and
+// running ones told to stop. It waits until the running jobs have returned
+// (and OnFinish has run for them), or until ctx is done.
+func (r *Runner) Close(ctx context.Context) error {
+	r.mu.Lock()
+	if !r.closed {
+		r.closed = true
+		for _, j := range r.jobs {
+			r.cancelJob(j)
+		}
+		r.ready.Broadcast()
+	}
+	r.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Submit queues a job without a per-user limit.
@@ -172,6 +217,9 @@ func (r *Runner) Submit(userID int64, user, title string, fn Func) (*Job, error)
 func (r *Runner) Run(spec Spec, fn Func) (*Job, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed {
+		return nil, ErrClosed
+	}
 	if r.queued >= MaxQueued {
 		return nil, ErrQueueFull
 	}
@@ -180,7 +228,11 @@ func (r *Runner) Run(spec Spec, fn Func) (*Job, error) {
 	}
 	r.next++
 	job := &Job{ID: r.next, UserID: spec.UserID, User: spec.User, Title: spec.Title, Status: Queued,
-		Created: time.Now().UTC(), RequestID: spec.RequestID, fn: fn, out: &Output{}}
+		Created: time.Now().UTC(), RequestID: spec.RequestID, fn: fn, out: &Output{},
+		lane: spec.Lane, urgent: spec.Urgent}
+	if job.lane == "" {
+		job.lane = userLane(spec.UserID)
+	}
 	r.jobs = append(r.jobs, job)
 	r.byID[job.ID] = job
 	r.queued++
@@ -200,29 +252,40 @@ func (r *Runner) trim() {
 	}
 }
 
-// take waits for the oldest queued job of a user with nothing running.
-// Called with r.mu held.
+// take waits for the oldest urgent, else oldest, queued job of a lane with
+// nothing running. It returns nil once the runner is closed. Called with
+// r.mu held.
 func (r *Runner) take() *Job {
-	for {
+	for !r.closed {
+		var next *Job
 		for _, j := range r.jobs {
-			if j.Status == Queued && !r.busy[j.UserID] {
-				return j
+			if j.Status == Queued && !r.busy[j.lane] && (next == nil || j.urgent && !next.urgent) {
+				next = j
 			}
+		}
+		if next != nil {
+			return next
 		}
 		r.ready.Wait()
 	}
+	return nil
 }
 
 func (r *Runner) work() {
+	defer r.wg.Done()
 	for {
 		r.mu.Lock()
 		job := r.take()
+		if job == nil {
+			r.mu.Unlock()
+			return
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		job.cancel = cancel
 		job.Status = Running
 		t := time.Now().UTC()
 		job.Started = &t
-		r.busy[job.UserID] = true
+		r.busy[job.lane] = true
 		r.queued--
 		r.mu.Unlock()
 
@@ -237,8 +300,8 @@ func (r *Runner) work() {
 		cancel()
 		r.finish(job, status, err)
 		r.mu.Lock()
-		delete(r.busy, job.UserID)
-		r.ready.Broadcast() // the user's next job may run now
+		delete(r.busy, job.lane)
+		r.ready.Broadcast() // the lane's next job may run now
 		r.mu.Unlock()
 	}
 }
@@ -350,7 +413,12 @@ func (r *Runner) CancelUser(userID int64) int {
 func (r *Runner) Running(userID int64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.busy[userID]
+	for _, j := range r.jobs {
+		if j.UserID == userID && j.Status == Running {
+			return true
+		}
+	}
+	return false
 }
 
 // Active counts queued and running jobs of a user (0 = all).

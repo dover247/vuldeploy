@@ -126,18 +126,68 @@ func (s *Server) Run(ctx context.Context, listen string) error {
 		"egress": s.S.Egress, "user_risky_envs": s.S.UserRiskyEnvs, "session_idle": s.S.SessionIdle.String(),
 		"audit_retention": s.S.AuditRetention.String(), "setup_open": s.SetupOpen(),
 	}})
-	go s.background(ctx)
+	var bg sync.WaitGroup
+	bg.Add(1)
 	go func() {
-		<-ctx.Done()
-		s.event(nil, Event{Name: "server.stop"})
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = hs.Shutdown(shutdown)
+		defer bg.Done()
+		s.background(ctx)
 	}()
-	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-ctx.Done()
+		e := Event{Name: "server.stop", Detail: map[string]any{"jobs_cancelled": s.Jobs.Active(0)}}
+		if n := s.shutdown(hs); n > 0 {
+			e.Result, e.Reason, e.Detail["jobs_unfinished"] = Failure, "jobs_unfinished", n
+		}
+		s.event(nil, e)
+	}()
+	err = hs.Serve(ln)
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		_ = hs.Close()
+		stop, cancel := context.WithTimeout(context.Background(), jobShutdownTimeout)
+		defer cancel()
+		_ = s.Jobs.Close(stop)
 		return err
 	}
+	// Serve returns as soon as Shutdown starts: wait until requests and jobs
+	// are finished, so the caller can close the database.
+	<-stopped
+	bg.Wait()
 	return nil
+}
+
+// Shutdown timeouts. Together they stay below the 10 seconds Docker waits
+// before it kills a container.
+var (
+	httpShutdownTimeout = 5 * time.Second
+	jobShutdownTimeout  = 8 * time.Second
+)
+
+// shutdown drains the HTTP server and stops the jobs at the same time:
+// running jobs are cancelled and get jobShutdownTimeout to record what they
+// started (see deployOne) and log how they ended. It returns how many jobs
+// had not ended by then.
+func (s *Server) shutdown(hs *http.Server) int {
+	unfinished := 0
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
+		defer cancel()
+		_ = hs.Shutdown(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), jobShutdownTimeout)
+		defer cancel()
+		if err := s.Jobs.Close(ctx); err != nil {
+			unfinished = s.Jobs.Active(0)
+		}
+	}()
+	wg.Wait()
+	return unfinished
 }
 
 // Responses ---------------------------------------------------------------

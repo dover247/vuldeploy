@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dover247/vuldeploy/internal/config"
 	"github.com/dover247/vuldeploy/internal/lab"
@@ -42,6 +44,11 @@ func setup(t *testing.T, users bool) *env {
 		_, _ = db.CreateUser("amy", "userpass1", store.RoleUser, false)
 	}
 	ws := New(s, lab.New(s), db)
+	t.Cleanup(func() { // before db.Close: jobs write to the database as they end
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = ws.Jobs.Close(ctx)
+	})
 	srv := httptest.NewServer(ws.Handler())
 	t.Cleanup(srv.Close)
 	return &env{t, srv, db, ws}

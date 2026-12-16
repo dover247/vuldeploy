@@ -159,9 +159,11 @@ func TestMigrateOldDatabase(t *testing.T) {
 	}
 	// Opening again is a no-op.
 	s.Close()
-	if s, err = Open(dir); err != nil {
+	again, err := Open(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
+	again.Close()
 }
 
 func TestAuditFiltersAndCleaning(t *testing.T) {

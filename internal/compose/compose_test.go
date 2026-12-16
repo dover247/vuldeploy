@@ -168,6 +168,25 @@ func TestBuildPidsAndCPUs(t *testing.T) {
 	}
 }
 
+func TestBuildLogRotation(t *testing.T) {
+	cfg := sample()
+	svc(cfg, "db")["logging"] = map[string]any{"driver": "none"}
+	out := build(t, cfg, Options{User: true, LogSize: "10m"})
+	for _, name := range []string{"web", "db"} {
+		l, _ := svc(out, name)["logging"].(map[string]any)
+		opts, _ := l["options"].(map[string]any)
+		if l["driver"] != "json-file" || opts["max-size"] != "10m" || opts["max-file"] != "3" {
+			t.Errorf("%s logging = %v", name, svc(out, name)["logging"])
+		}
+	}
+	for _, size := range []string{"", "0"} {
+		out = build(t, sample(), Options{LogSize: size})
+		if _, ok := svc(out, "web")["logging"]; ok {
+			t.Errorf("LogSize %q must leave logging alone", size)
+		}
+	}
+}
+
 func TestBuildForUser(t *testing.T) {
 	cfg := sample()
 	svc(cfg, "web")["labels"] = map[string]any{"traefik.enable": "true", LabelProject: "vdu-bob-x"}

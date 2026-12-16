@@ -37,15 +37,17 @@ func TestValidMemory(t *testing.T) {
 func TestUserLimits(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Load(Options{Config: "/nonexistent.toml", StateDir: dir}, map[string]string{})
-	if err != nil || s.UserPids != 512 || s.UserCPUs != "1.0" {
+	if err != nil || s.UserPids != 512 || s.UserCPUs != "1.0" || s.UserLogSize != "10m" {
 		t.Fatalf("defaults: %+v %v", s, err)
 	}
 	file := filepath.Join(dir, "c.toml")
-	_ = os.WriteFile(file, []byte("user_pids = 0\nuser_cpus = 2.5\n"), 0o600)
-	if s, err = Load(Options{Config: file, StateDir: dir}, map[string]string{}); err != nil || s.UserPids != 0 || s.UserCPUs != "2.5" {
+	_ = os.WriteFile(file, []byte("user_pids = 0\nuser_cpus = 2.5\nuser_log_size = \"0\"\n"), 0o600)
+	if s, err = Load(Options{Config: file, StateDir: dir}, map[string]string{}); err != nil || s.UserPids != 0 || s.UserCPUs != "2.5" ||
+		s.UserLogSize != "0" {
 		t.Fatalf("file: %+v %v", s, err)
 	}
-	for _, text := range []string{"user_pids = -1", "user_cpus = \"lots\"", "user_cpus = -1", "user_memory = \"0\"", "user_memory = \"99999999999g\""} {
+	for _, text := range []string{"user_pids = -1", "user_cpus = \"lots\"", "user_cpus = -1", "user_memory = \"0\"", "user_memory = \"99999999999g\"",
+		"user_log_size = \"\"", "user_log_size = \"10\"", "user_log_size = \"-1m\"", "user_log_size = \"10mb\""} {
 		_ = os.WriteFile(file, []byte(text), 0o600)
 		if _, err := Load(Options{Config: file, StateDir: dir}, map[string]string{}); err == nil {
 			t.Errorf("%q: want an error", text)

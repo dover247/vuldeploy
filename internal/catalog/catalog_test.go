@@ -106,6 +106,7 @@ func TestResolveMany(t *testing.T) {
 		{[]string{"#1-#2"}, []int{1, 2}},
 		{[]string{"2-2,gotenberg/CVE-2026-40281"}, []int{2, 1}},
 		{[]string{"1-99"}, []int{1, 2, 3}},
+		{[]string{"2-9223372036854775807"}, []int{2, 3}}, // math.MaxInt64: must not loop forever
 		{[]string{"CVE-2026-40281"}, []int{1}},
 	}
 	for _, tc := range cases {
@@ -115,7 +116,9 @@ func TestResolveMany(t *testing.T) {
 		}
 	}
 	for in, msg := range map[string]string{"3-1": "start is after end", "50-60": "no environments with IDs",
-		",": "no environments given", "1,nope": "unknown environment"} {
+		",": "no environments given", "1,nope": "unknown environment",
+		"1-99999999999999999999": "too large", "99999999999999999999-1": "too large",
+		"9223372036854775806-9223372036854775807": "no environments with IDs"} {
 		if _, err := c.ResolveMany([]string{in}); err == nil || !strings.Contains(err.Error(), msg) {
 			t.Errorf("ResolveMany(%q) error = %v; want %q", in, err, msg)
 		}

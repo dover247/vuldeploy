@@ -168,8 +168,10 @@ release notes before upgrading scripts that use them.
 1. Read the release notes for the versions between yours and the new one.
 2. Back up the volume ([Back up](#back-up)). The database is upgraded
    automatically on start, and older versions may not read it afterwards.
-3. Pick a time when nobody is deploying. Jobs are kept in memory, so
-   queued and running jobs are lost on restart. Admins can list everyone's
+3. Pick a time when nobody is deploying. Jobs are kept in memory: on
+   shutdown, queued jobs are cancelled and running ones are cancelled and
+   given 8 seconds to record what they started, so a lab a cancelled deploy
+   started still appears on the dashboard and expires. Admins can list everyone's
    jobs with `GET /api/jobs?all=1` ([api.md](api.md#jobs-1)).
 4. Change the tag in `compose.yaml` if you pin one, then:
 
@@ -275,7 +277,8 @@ the host needs its unused images.
 
 ## Health check
 
-The image has a Docker health check that calls `GET /healthz` every 30
-seconds. `docker compose ps` shows `healthy` once the web server answers.
+The image has a Docker health check that runs `vuldeploy healthcheck`
+every 30 seconds. It calls `GET /healthz` on the address in the `listen`
+setting (a wildcard address such as `0.0.0.0` is reached on `127.0.0.1`). `docker compose ps` shows `healthy` once the web server answers.
 The check does not cover Docker access or the catalog; use `vuldeploy
 doctor` for those.

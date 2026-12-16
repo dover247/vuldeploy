@@ -37,6 +37,6 @@ VOLUME /data
 WORKDIR /root
 EXPOSE 5600
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5600/healthz"]
+    CMD ["vuldeploy", "-q", "healthcheck"]
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["vuldeploy", "serve"]

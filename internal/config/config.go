@@ -71,6 +71,9 @@ func MemoryBytes(s string) int64 {
 	return int64(v * mult)
 }
 
+// logSizeRe matches a json-file log max-size ("0" = no rotation).
+var logSizeRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,5}[kmg])$`)
+
 // ValidCPUs reports whether s is a CPU limit such as 1.5 ("0" = none).
 func ValidCPUs(s string) bool {
 	v, err := strconv.ParseFloat(s, 64)
@@ -99,6 +102,7 @@ type Settings struct {
 	MinFreeMemoryMB int           // refuse user deploys below this
 	UserPids        int           // processes per user container (0 = no limit)
 	UserCPUs        string        // CPUs per user container ("0" = no limit)
+	UserLogSize     string        // log file size per user container, e.g. "10m" ("0" = no rotation)
 
 	// Sessions and the audit log.
 	SessionIdle    time.Duration // a login unused this long ends (0 = never)
@@ -120,7 +124,7 @@ var keys = []key{
 	{"listen", "str"}, {"public_url", "str"}, {"user_memory", "str"},
 	{"user_max_labs", "int"}, {"lab_ttl", "dur"}, {"expiry_action", "str"},
 	{"user_risky_envs", "bool"}, {"min_free_memory_mb", "int"},
-	{"user_pids", "int"}, {"user_cpus", "str"},
+	{"user_pids", "int"}, {"user_cpus", "str"}, {"user_log_size", "str"},
 	{"session_idle", "dur"}, {"audit_retention", "dur"},
 }
 
@@ -189,7 +193,7 @@ func defaults(env map[string]string) map[string]any {
 		"public_url": "", "user_memory": "2g", "user_max_labs": int64(3),
 		"lab_ttl": "8h", "expiry_action": "stop", "user_risky_envs": false,
 		"min_free_memory_mb": int64(1024),
-		"user_pids":          int64(512), "user_cpus": "1.0",
+		"user_pids":          int64(512), "user_cpus": "1.0", "user_log_size": "10m",
 		"session_idle": "12h", "audit_retention": "365d",
 	}
 }
@@ -334,6 +338,7 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 		values["user_cpus"] = strconv.FormatInt(v, 10)
 	}
 	set(&s.UserCPUs, "user_cpus")
+	set(&s.UserLogSize, "user_log_size")
 	var ttl, idle, retention string
 	set(&ttl, "lab_ttl")
 	set(&idle, "session_idle")
@@ -364,6 +369,9 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	}
 	if !ValidCPUs(s.UserCPUs) {
 		return nil, fail("user_cpus", "must be a number of CPUs such as 1.5, or 0 (no limit)")
+	}
+	if !logSizeRe.MatchString(s.UserLogSize) {
+		return nil, fail("user_log_size", "must be a size such as 10m or 500k, or 0 (no rotation)")
 	}
 
 	s.VulhubDir, s.StateDir = expand(s.VulhubDir), expand(s.StateDir)
@@ -458,6 +466,7 @@ func (s *Settings) Values() map[string]string {
 		"user_risky_envs":    strconv.FormatBool(s.UserRiskyEnvs),
 		"min_free_memory_mb": strconv.Itoa(s.MinFreeMemoryMB),
 		"user_pids":          strconv.Itoa(s.UserPids), "user_cpus": s.UserCPUs,
+		"user_log_size":   s.UserLogSize,
 		"session_idle":    showDays(s.SessionIdle),
 		"audit_retention": showDays(s.AuditRetention),
 	}
@@ -497,6 +506,7 @@ const Template = `# vuldeploy configuration. Every key is optional; remove the l
 # min_free_memory_mb = 1024  # refuse user deploys when the host has less
 # user_pids = 512            # processes per user container, 0 = no limit
 # user_cpus = "1.0"          # CPUs per user container, "0" = no limit
+# user_log_size = "10m"      # log size per user container (3 files are kept), "0" = no rotation
 # session_idle = "12h"       # a login unused this long ends (logins last 7 days at most)
 # audit_retention = "365d"   # audit events older than this are deleted, 0 = keep
 `

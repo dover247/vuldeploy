@@ -77,7 +77,9 @@ step it:
 2. disables the account;
 3. cancels its queued and running jobs;
 4. starts a job that stops its running labs (for an admin: the labs they
-   deployed on the admin range).
+   deployed on the admin range). This job, and the one that removes a
+   deleted user's range, runs ahead of other queued jobs and does not wait
+   behind your own jobs.
 
 The result shows how many sessions ended, jobs were cancelled and labs are
 stopping. The labs are stopped, not removed, so you can inspect them under
@@ -96,7 +98,7 @@ See [security.md](security.md#incident-response).
 
 Defaults for all users come from the settings (see
 [configuration.md](configuration.md#limits-for-users)): `user_max_labs`,
-`user_memory`, `user_cpus`, `user_pids`, `lab_ttl`, `expiry_action`,
+`user_memory`, `user_cpus`, `user_pids`, `user_log_size`, `lab_ttl`, `expiry_action`,
 `user_risky_envs` and `min_free_memory_mb`.
 
 Per user, you can override the running-lab limit and memory with **Quota**,

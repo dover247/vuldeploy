@@ -97,7 +97,7 @@ Value formats:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `listen` | `0.0.0.0:5600` | Address and port the web server listens on. `vuldeploy serve --listen` overrides it. The image's health check calls `http://127.0.0.1:5600/healthz`, so keep port 5600 inside the container and change the published port in `compose.yaml` instead. |
+| `listen` | `0.0.0.0:5600` | Address and port the web server listens on. `vuldeploy serve --listen` overrides it. The image's health check (`vuldeploy healthcheck`) reads this setting, so set it in the config file or `VULDEPLOY_LISTEN` rather than with `--listen`, and publish the same port in `compose.yaml`. |
 | `public_url` | (empty) | The address people use to open vuldeploy, such as `https://lab.example.com`. It is printed at startup. When it starts with `https://`, session cookies get the `Secure` flag and responses carry `Strict-Transport-Security`. Set it whenever vuldeploy is behind an HTTPS reverse proxy. |
 | `session_idle` | `12h` | A login that is not used for this long ends. `0` means never. Every login also ends 7 days after it started, whatever this setting says. |
 | `audit_retention` | `365d` | Audit log events older than this are deleted, once at startup and then once a day. `0` keeps them forever. |
@@ -105,8 +105,8 @@ Value formats:
 ### Limits for users
 
 These apply to accounts with the `user` role. Admins have no lab limit and
-no expiry, their memory limit is `memory`, and they have no process or CPU
-limit.
+no expiry, their memory limit is `memory`, and they have no process, CPU
+or log size limit.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -114,6 +114,7 @@ limit.
 | `user_memory` | `2g` | Memory limit forced on every container of a user's lab. It replaces any limit the environment sets, and swap is turned off. Admins can override it per user. With an empty value vuldeploy forces no memory limit. |
 | `user_cpus` | `1.0` | CPUs per container of a user's lab. `0` means no limit. Can be a number or a string in the file. |
 | `user_pids` | `512` | Processes per container of a user's lab. `0` means no limit. |
+| `user_log_size` | `10m` | Log rotation for every container of a user's lab: Docker's `json-file` driver keeps 3 files of at most this size (a number with a `k`, `m` or `g` suffix). It replaces the environment's own logging settings, and applies to labs deployed or reset after the change. `0` turns rotation off. |
 | `lab_ttl` | `8h` | Lifetime of a user's lab. When it ends, the lab is stopped or removed (see `expiry_action`). `0` means labs never expire. It is also the longest a user can extend a lab by. |
 | `expiry_action` | `stop` | What happens to an expired lab: `stop` keeps it with its data, so the user can start it again; `remove` deletes it with its data. |
 | `user_risky_envs` | `false` | Let users deploy environments that weaken isolation (privileged mode, added capabilities, host namespaces, devices, host paths, external networks and the like). Such labs can take over the host. Leave this off unless every user is trusted with root on the host. |

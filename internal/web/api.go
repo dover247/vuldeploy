@@ -1010,7 +1010,14 @@ func (s *Server) labEvent(r *http.Request, u *store.User, name string, l *lab.La
 	s.event(r, e)
 }
 
-// deployOne checks and deploys one environment and records it.
+// bookkeepingTimeout bounds the clean-up and recording a deploy does after
+// it failed or was cancelled.
+const bookkeepingTimeout = time.Minute
+
+// deployOne checks and deploys one environment and records it. A lab that
+// started is always recorded, even when the deploy failed or its job was
+// cancelled, so it still expires and counts towards the user's limit;
+// a hidden lab that did not deploy is removed.
 func (s *Server) deployOne(ctx context.Context, r *http.Request, u *store.User, rg lab.Range, env *catalog.Environment,
 	o lab.Options, hidden bool, out *jobs.Output) (err error) {
 	q := s.QuotaOf(u)
@@ -1060,14 +1067,22 @@ func (s *Server) deployOne(ctx context.Context, r *http.Request, u *store.User, 
 	warnings, err = s.E.Deploy(ctx, rg, env, o, w)
 	meta := store.LabMeta{Project: rg.Project(alias), EnvPath: env.Path, OwnerName: u.Username, Egress: o.Egress, Risky: len(warnings) > 0}
 	if err != nil {
+		// The job may have been cancelled (by the user, or because the
+		// server is stopping), so ctx may be done: clean up and record on a
+		// context of our own, or a lab that started would go unrecorded and
+		// never expire.
+		after, cancel := context.WithTimeout(context.WithoutCancel(ctx), bookkeepingTimeout)
+		defer cancel()
 		if hidden {
-			_ = s.E.Remove(context.WithoutCancel(ctx), rg.Project(o.Alias), true, nil)
+			_ = s.E.Remove(after, rg.Project(o.Alias), true, nil)
 			return err
 		}
 		// What did start stays, so its logs can be read; record it so it
 		// still expires and counts towards the limit.
-		if cs, _ := docker.Containers(ctx, compose.LabelProject+"="+rg.Project(alias)); len(cs) > 0 {
-			_ = s.DB.RecordDeploy(meta, u.ID, q.TTL)
+		if cs, _ := docker.Containers(after, compose.LabelProject+"="+rg.Project(alias)); len(cs) > 0 {
+			if rerr := s.DB.RecordDeploy(meta, u.ID, q.TTL); rerr != nil {
+				out.Printf("[%d] could not record the lab: %v", env.ID, rerr)
+			}
 			out.Printf("[%d] the lab is on the dashboard: read its logs there, then reset or remove it", env.ID)
 		}
 		return err

@@ -82,6 +82,7 @@ type Catalog struct {
 	Environments []*Environment
 	byID         map[int]*Environment
 	byPath       map[string]*Environment
+	maxID        int
 }
 
 type idFile struct {
@@ -182,6 +183,7 @@ func Load(root, idPath string) (*Catalog, error) {
 		c.Environments = append(c.Environments, env)
 		c.byID[env.ID] = env
 		c.byPath[env.Path] = env
+		c.maxID = max(c.maxID, env.ID)
 	}
 	return c, nil
 }
@@ -326,13 +328,18 @@ func (c *Catalog) ResolveMany(idents []string) ([]*Environment, error) {
 				continue
 			}
 			if m := idRange.FindStringSubmatch(part); m != nil {
-				lo, _ := strconv.Atoi(m[1])
-				hi, _ := strconv.Atoi(m[2])
+				lo, err1 := strconv.Atoi(m[1])
+				hi, err2 := strconv.Atoi(m[2])
+				if err1 != nil || err2 != nil {
+					return nil, errorf("invalid ID range %q: the numbers are too large", part)
+				}
 				if lo > hi {
 					return nil, errorf("invalid ID range %q: start is after end", part)
 				}
+				// No ID is above maxID, so the loop is bounded by the catalog
+				// size, not by what the request asks for.
 				n := 0
-				for i := lo; i <= hi; i++ {
+				for i := lo; i <= min(hi, c.maxID); i++ {
 					if e := c.byID[i]; e != nil {
 						add(e)
 						n++

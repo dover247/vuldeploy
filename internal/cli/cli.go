@@ -248,7 +248,7 @@ No ports are published on the host; labs are reached from the range.
 	add("practice", a.cmdRandom(), a.cmdReveal())
 	add("access", a.cmdExec(), a.cmdLogs())
 	add("platform", a.cmdServe(), a.cmdUser(), a.cmdAudit())
-	add("maint", a.cmdDoctor(), a.cmdPull(), a.cmdPrune(), a.cmdConfig())
+	add("maint", a.cmdDoctor(), a.cmdPull(), a.cmdPrune(), a.cmdConfig(), a.cmdHealthcheck())
 	root.SetHelpCommandGroupID("maint")
 	root.SetCompletionCommandGroupID("maint")
 	return root
@@ -316,14 +316,6 @@ func (a *app) completeUsers(cmd *cobra.Command, args []string, prefix string) ([
 		out = append(out, u.Username+"\t"+u.Role)
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
-}
-
-func (a *app) completeContainers(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
-	out, err := docker.Run(cmd.Context(), nil, "ps", "--format", "{{.Names}}")
-	if err != nil {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-	return strings.Fields(out), cobra.ShellCompDirectiveNoFileComp
 }
 
 // Catalog commands ------------------------------------------------------------

@@ -107,6 +107,7 @@ See [docs/operations.md](docs/operations.md#how-users-reach-their-labs).
 | Memory per container | 2 GB, no swap | `user_memory` |
 | CPUs per container | 1 | `user_cpus` |
 | Processes per container | 512 | `user_pids` |
+| Log size per container | 3 files of 10 MB | `user_log_size` |
 | Lab lifetime, then stopped | 8 hours | `lab_ttl`, `expiry_action` |
 | Internet access for labs | none | (fixed) |
 | Environments that weaken isolation | admins only | `user_risky_envs` |

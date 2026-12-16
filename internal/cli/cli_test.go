@@ -73,3 +73,18 @@ func TestExitStatuses(t *testing.T) {
 		t.Errorf("-q -v: exit %d", got)
 	}
 }
+
+func TestHealthURL(t *testing.T) {
+	for listen, want := range map[string]string{
+		"0.0.0.0:5600": "http://127.0.0.1:5600/healthz", ":8080": "http://127.0.0.1:8080/healthz",
+		"10.0.0.5:9000": "http://10.0.0.5:9000/healthz", "[::]:5600": "http://[::1]:5600/healthz",
+		"localhost:1": "http://localhost:1/healthz",
+	} {
+		if got, err := healthURL(listen); err != nil || got != want {
+			t.Errorf("healthURL(%q) = %q, %v; want %q", listen, got, err, want)
+		}
+	}
+	if _, err := healthURL("5600"); err == nil {
+		t.Error("an address without a port was accepted")
+	}
+}

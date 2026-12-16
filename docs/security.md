@@ -31,7 +31,8 @@ Give the admin role only to people you would give root on the host.
   container attached to the same range network.
 - **Resource limits.** Every container of a user's lab gets a memory limit
   with no swap (`user_memory`), a CPU limit (`user_cpus`) and a process
-  limit (`user_pids`). These replace limits the environment sets. Users
+  limit (`user_pids`). These replace limits the environment sets. Their
+  logs are rotated (`user_log_size`, 3 files of 10 MB by default). Users
   can run `user_max_labs` labs at once, have at most 5 jobs queued or running, and
   cannot deploy while the host is below `min_free_memory_mb` of free memory.
 - **Expiry.** Users' labs stop, or are removed, after `lab_ttl`.
@@ -242,8 +243,31 @@ Ongoing:
       ([operations.md](operations.md#upgrade)).
 - [ ] Review the user list and admin roles.
 - [ ] Prune unused images (**Admin > System**) so the disk does not fill.
+- [ ] Watch free disk space on Docker's data root (see
+      [Disk use](#disk-use)).
 - [ ] Keep the host kernel and Docker Engine patched: labs share the
       kernel.
+
+## Disk use
+
+vuldeploy limits a user's memory, CPUs, processes and log size, but not
+the disk space their labs use. Users run code in their labs by design, so
+a lab can write to its own filesystem and volumes until the disk is full,
+which stops every lab and vuldeploy itself.
+
+Docker can limit a container's writable layer (`storage_opt: size`) only
+with the `overlay2` driver on XFS mounted with `pquota`, or with a few
+other drivers, and it cannot limit named volumes. vuldeploy therefore does
+not set it. To contain the risk:
+
+- Keep Docker's data root (`/var/lib/docker`) on its own file system, so
+  a full disk there does not stop the host, and leave the vuldeploy volume
+  room to write its database.
+- Alert on free space there, for example with node_exporter.
+- If you run Docker on XFS with project quotas, you can set a default size
+  for every container in `/etc/docker/daemon.json`
+  (`"storage-opts": ["overlay2.size=10G"]`).
+- Remove or reset labs that grow large (`docker ps --size`).
 
 ## Incident response
 

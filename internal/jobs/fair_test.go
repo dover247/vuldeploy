@@ -3,6 +3,8 @@ package jobs
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -91,5 +93,102 @@ func TestOutputFilter(t *testing.T) {
 	o.flush()
 	if lines, _ := o.Since(0); len(lines) != 2 || lines[0] != "[a]" || lines[1] != "[b]" {
 		t.Errorf("lines = %q", lines)
+	}
+}
+
+// An admin action on another account runs in its own lane: it does not wait
+// behind the admin's own jobs, and an urgent one goes before older ones.
+func TestSystemLane(t *testing.T) {
+	r2 := NewRunner(2)
+	defer r2.Close(context.Background())
+	release2 := make(chan struct{})
+	busy := make(chan struct{})
+	_, _ = r2.Submit(1, "boss", "long pull", func(ctx context.Context, out *Output) error { close(busy); <-release2; return nil })
+	<-busy
+	if !r2.Running(1) {
+		t.Error("Running(1) = false while the admin's job runs")
+	}
+	_, _ = r2.Submit(1, "boss", "queued behind the pull", func(ctx context.Context, out *Output) error { return nil })
+	stop, err := r2.Run(Spec{UserID: 1, User: "boss", Title: "stop the labs of amy", Lane: SystemLane(2), Urgent: true},
+		func(ctx context.Context, out *Output) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := wait(t, r2, stop.ID); j.Status != Done {
+		t.Errorf("system job: %s", j.Status)
+	}
+	close(release2)
+
+	// With every worker busy, the urgent job is the next one to run.
+	r3 := NewRunner(1)
+	defer r3.Close(context.Background())
+	release3 := make(chan struct{})
+	busy3 := make(chan struct{})
+	_, _ = r3.Submit(3, "c", "busy", func(ctx context.Context, out *Output) error { close(busy3); <-release3; return nil })
+	<-busy3
+	var order []string
+	var mu sync.Mutex
+	record := func(name string) Func {
+		return func(ctx context.Context, out *Output) error {
+			mu.Lock()
+			order = append(order, name)
+			mu.Unlock()
+			return nil
+		}
+	}
+	first, _ := r3.Submit(4, "d", "older", record("older"))
+	urgent, _ := r3.Run(Spec{UserID: 1, User: "boss", Title: "contain", Lane: SystemLane(2), Urgent: true}, record("urgent"))
+	close(release3)
+	wait(t, r3, first.ID)
+	wait(t, r3, urgent.ID)
+	if len(order) != 2 || order[0] != "urgent" {
+		t.Errorf("order = %v, want the urgent job first", order)
+	}
+}
+
+func TestClose(t *testing.T) {
+	r := NewRunner(2)
+	var finished atomic.Int32
+	r.OnFinish = func(*Job) { finished.Add(1) }
+	started := make(chan struct{})
+	running, _ := r.Submit(1, "a", "running", func(ctx context.Context, out *Output) error {
+		close(started)
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond) // bookkeeping after the cancel
+		return ctx.Err()
+	})
+	queued, _ := r.Submit(1, "a", "queued", func(ctx context.Context, out *Output) error { return nil })
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := r.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if finished.Load() != 1 {
+		t.Errorf("OnFinish ran %d times before Close returned, want 1", finished.Load())
+	}
+	for _, id := range []int64{running.ID, queued.ID} {
+		if j, _, _ := r.Get(id, 0); j.Status != Cancelled {
+			t.Errorf("job %d: %s", id, j.Status)
+		}
+	}
+	if _, err := r.Submit(1, "a", "late", func(ctx context.Context, out *Output) error { return nil }); !errors.Is(err, ErrClosed) {
+		t.Errorf("Submit after Close: %v", err)
+	}
+	if err := r.Close(ctx); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+
+	// A job that ignores the cancel does not hold Close past its deadline.
+	r = NewRunner(1)
+	hang := make(chan struct{})
+	defer close(hang)
+	started = make(chan struct{})
+	_, _ = r.Submit(1, "a", "stuck", func(ctx context.Context, out *Output) error { close(started); <-hang; return nil })
+	<-started
+	short, cancel2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel2()
+	if err := r.Close(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Close with a stuck job: %v", err)
 	}
 }

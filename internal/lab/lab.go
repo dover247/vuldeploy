@@ -655,10 +655,14 @@ func (e *Engine) Deploy(ctx context.Context, r Range, env *catalog.Environment, 
 		}
 		return nil, Errorf("not allowed for users: %s", strings.Join(warnings, "; "))
 	}
+	logSize := ""
+	if user { // the current setting: a reset picks up a change
+		logSize = e.S.UserLogSize
+	}
 	rendered, err := compose.BuildRangeConfig(cfg, env.Path, compose.Options{
 		Project: project, Network: r.Network, Alias: o.Alias, Owner: r.Owner,
 		Hidden: o.Hidden, Egress: o.Egress, Memory: o.Memory, ForceMemory: o.ForceMemory,
-		PidsLimit: o.PidsLimit, CPUs: o.CPUs, User: user,
+		PidsLimit: o.PidsLimit, CPUs: o.CPUs, User: user, LogSize: logSize,
 	})
 	if err != nil {
 		return nil, err
@@ -689,6 +693,9 @@ func (e *Engine) Deploy(ctx context.Context, r Range, env *catalog.Environment, 
 		select {
 		case <-time.After(settleTime):
 		case <-ctx.Done():
+			// Cancelled while watching: the lab is up, and the caller
+			// records what started (see web's deployOne).
+			return nil, fmt.Errorf("cancelled after the lab started: %w", ctx.Err())
 		}
 		failures = FailedContainers(ctx, project)
 	}

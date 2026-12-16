@@ -320,6 +320,11 @@ Check Docker, the Compose plugin, the Vulhub checkout, the data volume, the
 state directory, free memory and accounts. Each failed check prints a fix.
 Exits with status 1 if a check fails.
 
+### healthcheck
+
+Call `/healthz` on the address in the `listen` setting and exit 0 if the
+web platform answers. The image's Docker health check runs it.
+
 ### pull ENV...
 
 Download environments' images ahead of time. `-j N` pulls N in parallel.

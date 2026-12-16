@@ -114,7 +114,10 @@ docker exec -it vuldeploy vuldeploy prune
 ```
 
 Also check Docker's own build cache and other images with
-`docker system df`.
+`docker system df`. Users' lab logs are rotated (`user_log_size`), but what
+a lab writes to its filesystem or volumes is not limited: find large lab
+containers with `docker ps --size --filter label=vuldeploy.network` and
+remove or reset those labs.
 
 ### vuldeploy does not start after a config change
 
@@ -129,10 +132,17 @@ docker compose up -d
 
 ### The container is unhealthy
 
-The health check calls `http://127.0.0.1:5600/healthz` inside the
-container. If you changed `listen` to another port or to a single address,
-the check fails. Keep `listen` at `0.0.0.0:5600` and change the published
-port in `compose.yaml` instead.
+The health check runs `vuldeploy healthcheck` inside the container, which
+calls `/healthz` on the `listen` setting. Run it by hand to see why it
+fails:
+
+```bash
+docker exec vuldeploy vuldeploy healthcheck
+```
+
+If you started the server with `vuldeploy serve --listen`, the check does
+not know that address: set `listen` in the config file or
+`VULDEPLOY_LISTEN` instead.
 
 ### Labs keep running after vuldeploy stopped
 

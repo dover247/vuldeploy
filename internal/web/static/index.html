@@ -122,7 +122,8 @@
       haven't solved.</td></tr>
     <tr><td><b>Progress</b></td><td>What you've solved, overall and by category, your favorites and your history.</td></tr>
     <tr><td><b>Jobs</b></td><td>Live output of deploys and other long actions. Copy the output or cancel a job. Your jobs
-      run one at a time, and the list is cleared when vuldeploy restarts.</td></tr>
+      run one at a time, and the list is cleared when vuldeploy restarts. A lab that had started before you cancelled
+      its deploy stays on the dashboard and still expires.<span data-admin> Admins see everyone's jobs here.</span></td></tr>
     <tr><td><b>Account</b></td><td>Your range and limits, your password and your sessions.</td></tr>
   </table>
 
@@ -207,7 +208,7 @@
         jobs. Their labs keep running.</td></tr>
       <tr><td><b>Sessions</b></td><td>The user's logins, with address and browser. <b>Revoke</b> ends one.</td></tr>
       <tr><td><b>Contain</b></td><td>For a suspect account: disables it, signs it out everywhere, cancels its jobs and
-        stops its labs, in one step.</td></tr>
+        stops its labs, in one step. The stop job runs ahead of other queued jobs, including your own.</td></tr>
       <tr><td>Bin icon</td><td>Deletes the user with their progress and notes, then removes their labs and range. An
         admin's labs on the admin range are kept.</td></tr>
     </table>

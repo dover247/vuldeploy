@@ -108,7 +108,7 @@ suggest probing.
 | `lab.expire` | vuldeploy stopped or removed an expired lab (`detail.action`). |
 | `lab.reveal` | Someone revealed which environment a lab is. |
 | `lab.logs` | Reading a mystery lab's logs failed. |
-| `range.destroy` | Every lab on a range was removed. |
+| `range.destroy` | Every lab on a range was removed. When a user is deleted and their range removal cannot be queued, `failure` with reason `not_queued`. |
 | `progress.solve`, `progress.unsolve` | A user marked an environment solved or unsolved. |
 | `job.submit` | A job was queued. |
 | `job.finish` | A job ended (`detail.status`, `detail.duration_ms`). |
@@ -122,7 +122,7 @@ suggest probing.
 | Event | When |
 |---|---|
 | `server.start` | vuldeploy started. `detail` has the version, listen address and main settings. |
-| `server.stop` | vuldeploy is shutting down. |
+| `server.stop` | vuldeploy stopped. `detail.jobs_cancelled` counts the jobs cancelled by the shutdown; `failure` with reason `jobs_unfinished` if some had not ended within 8 seconds. |
 | `vulhub.update` | Vulhub was updated from the web app (`old_rev`, `new_rev`, `commits`, `added`). |
 | `images.pull`, `images.prune` | Images were pulled or pruned from the web app. |
 | `audit.export` | An admin exported the audit log, with the filters used. |

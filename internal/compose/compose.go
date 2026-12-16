@@ -239,12 +239,19 @@ type Options struct {
 	ForceMemory bool
 	PidsLimit   int    // processes per container (0 = none)
 	CPUs        string // CPUs per container, e.g. "1.0" ("" or "0" = none)
+	// LogSize rotates each container's log with Docker's json-file driver:
+	// LogFiles files of at most this size, e.g. "10m" ("" or "0" = the
+	// environment's or daemon's own logging).
+	LogSize string
 	// User deploys for a range user: every network is internal whatever
 	// Egress says, external networks are refused, and the environment's
 	// own labels are dropped (they could steer a reverse proxy or pass the
 	// lab off as another).
 	User bool
 }
+
+// LogFiles is how many log files a container keeps when Options.LogSize is set.
+const LogFiles = 3
 
 // cpus parses Options.CPUs; 0 means no limit.
 func cpus(s string) (float64, error) {
@@ -360,6 +367,12 @@ func BuildRangeConfig(cfg Config, envPath string, o Options) (Config, error) {
 			}
 		}
 		setLimits(svc, o, cpuLimit)
+		if o.LogSize != "" && o.LogSize != "0" {
+			// Replaces whatever the environment sets: a lab's output must not
+			// be able to fill the host's disk.
+			svc["logging"] = map[string]any{"driver": "json-file",
+				"options": map[string]any{"max-size": o.LogSize, "max-file": strconv.Itoa(LogFiles)}}
+		}
 		l := labels(svc)
 		if o.User {
 			l = map[string]any{}

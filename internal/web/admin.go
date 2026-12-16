@@ -232,15 +232,27 @@ func (s *Server) apiDeleteUser(w http.ResponseWriter, r *http.Request, u *store.
 	}
 	s.event(r, Event{Name: "user.delete", Target: target.Username, Owner: target.Username, CrossUser: true, Network: rg.Network,
 		Detail: map[string]any{"labs_removed": labs, "jobs_cancelled": cancelled}})
-	// Remove the user's own range in the background, once their jobs stopped.
+	// Remove the user's own range in the background, once their jobs
+	// stopped. It runs in the account's system lane, not behind the admin's
+	// own jobs.
+	out := map[string]any{"ok": true}
 	if !rg.Default {
-		_, _ = s.Jobs.Run(jobs.Spec{UserID: u.ID, User: u.Username, Title: "remove the range of " + target.Username, RequestID: requestID(r)},
+		job, err := s.Jobs.Run(jobs.Spec{UserID: u.ID, User: u.Username, Title: "remove the range of " + target.Username,
+			RequestID: requestID(r), Lane: jobs.SystemLane(target.ID), Urgent: true},
 			func(ctx context.Context, out *jobsOutput) error {
 				s.waitIdle(ctx, target.ID)
 				return s.removeRange(ctx, rg, out)
 			})
+		if err != nil {
+			s.event(r, Event{Name: "range.destroy", Result: Failure, Reason: "not_queued", Target: rg.Network,
+				Owner: target.Username, CrossUser: true, Network: rg.Network, Detail: map[string]any{"error": err.Error()}})
+			out["error"] = fmt.Sprintf("the account is deleted, but removing its range could not start (%v): "+
+				"remove its labs and the network %s with 'vuldeploy destroy --user %s'", err, rg.Network, target.Username)
+		} else {
+			out["job"] = job.ID
+		}
 	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
+	writeJSON(w, 200, out)
 }
 
 // waitIdle waits (a while) until a user has no job running, so cleaning up
@@ -334,7 +346,10 @@ func (s *Server) apiContain(w http.ResponseWriter, r *http.Request, u *store.Use
 	}
 	var jobID int64
 	if len(running) > 0 {
-		job, err := s.Jobs.Run(jobs.Spec{UserID: u.ID, User: u.Username, Title: "stop the labs of " + target.Username, RequestID: requestID(r)},
+		// The account's system lane: containment must not wait behind the
+		// admin's own jobs.
+		job, err := s.Jobs.Run(jobs.Spec{UserID: u.ID, User: u.Username, Title: "stop the labs of " + target.Username,
+			RequestID: requestID(r), Lane: jobs.SystemLane(target.ID), Urgent: true},
 			func(ctx context.Context, out *jobsOutput) error {
 				s.waitIdle(ctx, target.ID)
 				failed := 0
