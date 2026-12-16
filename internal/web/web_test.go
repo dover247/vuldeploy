@@ -40,8 +40,8 @@ func setup(t *testing.T, users bool) *env {
 	}
 	t.Cleanup(func() { db.Close() })
 	if users {
-		_, _ = db.CreateUser("boss", "adminpass1", store.RoleAdmin, false)
-		_, _ = db.CreateUser("amy", "userpass1", store.RoleUser, false)
+		_, _ = db.CreateUser("boss", "admin-pass-2026x", store.RoleAdmin, false)
+		_, _ = db.CreateUser("amy", "user-pass-2026x", store.RoleUser, false)
 	}
 	ws := New(s, lab.New(s), db)
 	t.Cleanup(func() { // before db.Close: jobs write to the database as they end
@@ -97,12 +97,12 @@ func TestPageModes(t *testing.T) {
 	if !strings.Contains(body, `class="mode-setup"`) {
 		t.Error("no users: want setup mode")
 	}
-	_, _ = e.db.CreateUser("boss", "adminpass1", store.RoleAdmin, false)
+	_, _ = e.db.CreateUser("boss", "admin-pass-2026x", store.RoleAdmin, false)
 	_, body = e.do(e.client(), "GET", "/", "", nil)
 	if !strings.Contains(body, `class="mode-login"`) {
 		t.Error("want login mode")
 	}
-	c := e.login("boss", "adminpass1")
+	c := e.login("boss", "admin-pass-2026x")
 	res, body := e.do(c, "GET", "/", "", nil)
 	if !strings.Contains(body, `class="mode-app"`) {
 		t.Error("want app mode")
@@ -118,7 +118,7 @@ func TestPageModes(t *testing.T) {
 
 func TestLoginOriginChecks(t *testing.T) {
 	e := setup(t, true)
-	form := url.Values{"username": {"amy"}, "password": {"userpass1"}}.Encode()
+	form := url.Values{"username": {"amy"}, "password": {"user-pass-2026x"}}.Encode()
 	ct := "application/x-www-form-urlencoded"
 	for name, h := range map[string]map[string]string{
 		"other origin":    {"Origin": "http://evil.example"},
@@ -141,7 +141,7 @@ func TestLoginOriginChecks(t *testing.T) {
 			t.Errorf("%s: status %d %s", name, res.StatusCode, res.Header.Get("Location"))
 		}
 	}
-	res, _ := e.do(e.client(), "POST", "/login", url.Values{"username": {"amy"}, "password": {"nope-nope"}}.Encode(),
+	res, _ := e.do(e.client(), "POST", "/login", url.Values{"username": {"amy"}, "password": {"nope-nope-nope"}}.Encode(),
 		map[string]string{"Content-Type": ct})
 	if res.Header.Get("Location") != "/?login=failed" {
 		t.Errorf("wrong password: %s", res.Header.Get("Location"))
@@ -153,7 +153,7 @@ func TestAPIAuth(t *testing.T) {
 	if code, _ := e.json(e.client(), "GET", "/api/me", ""); code != 401 {
 		t.Errorf("anonymous: %d", code)
 	}
-	user := e.login("amy", "userpass1")
+	user := e.login("amy", "user-pass-2026x")
 	code, me := e.json(user, "GET", "/api/me", "")
 	if code != 200 || me["range"].(map[string]any)["network"] != "vdu-amy" {
 		t.Errorf("me: %d %v", code, me)
@@ -169,11 +169,11 @@ func TestAPIAuth(t *testing.T) {
 	}
 	// Basic auth works for scripts.
 	req, _ := http.NewRequest("GET", e.srv.URL+"/api/me", nil)
-	req.SetBasicAuth("boss", "adminpass1")
+	req.SetBasicAuth("boss", "admin-pass-2026x")
 	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != 200 {
 		t.Errorf("basic auth: %v %v", res.StatusCode, err)
 	}
-	admin := e.login("boss", "adminpass1")
+	admin := e.login("boss", "admin-pass-2026x")
 	if code, _ := e.json(admin, "GET", "/api/admin/settings", ""); code != 200 {
 		t.Errorf("admin settings: %d", code)
 	}
@@ -181,7 +181,7 @@ func TestAPIAuth(t *testing.T) {
 
 func TestProgressAndUnknownFields(t *testing.T) {
 	e := setup(t, true)
-	c := e.login("amy", "userpass1")
+	c := e.login("amy", "user-pass-2026x")
 	code, p := e.json(c, "PUT", "/api/envs/2/progress", `{"solved":true,"favorite":true,"notes":"x"}`)
 	if code != 200 || p["favorite"] != true || p["solved"] == nil {
 		t.Fatalf("progress: %d %v", code, p)
@@ -203,7 +203,7 @@ func TestProgressAndUnknownFields(t *testing.T) {
 
 func TestUserCannotRequestEgress(t *testing.T) {
 	e := setup(t, true)
-	c := e.login("amy", "userpass1")
+	c := e.login("amy", "user-pass-2026x")
 	code, out := e.json(c, "POST", "/api/actions/up", `{"envs":["1"],"egress":true}`)
 	if code != 422 || !strings.Contains(out["error"].(string), "internet") {
 		t.Errorf("egress: %d %v", code, out)
@@ -215,12 +215,12 @@ func TestUserCannotRequestEgress(t *testing.T) {
 
 func TestPasswordChange(t *testing.T) {
 	e := setup(t, true)
-	c := e.login("amy", "userpass1")
-	if code, _ := e.json(c, "POST", "/api/account/password", `{"current":"wrong-one","new":"newpass123"}`); code == 200 {
+	c := e.login("amy", "user-pass-2026x")
+	if code, _ := e.json(c, "POST", "/api/account/password", `{"current":"wrong-one","new":"new-pass-2026xy"}`); code == 200 {
 		t.Error("wrong current password accepted")
 	}
-	if code, _ := e.json(c, "POST", "/api/account/password", `{"current":"userpass1","new":"newpass123"}`); code != 200 {
+	if code, _ := e.json(c, "POST", "/api/account/password", `{"current":"user-pass-2026x","new":"new-pass-2026xy"}`); code != 200 {
 		t.Errorf("change: %d", code)
 	}
-	e.login("amy", "newpass123")
+	e.login("amy", "new-pass-2026xy")
 }

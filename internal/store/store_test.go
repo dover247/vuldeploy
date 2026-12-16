@@ -2,7 +2,10 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func open(t *testing.T) *Store {
@@ -17,23 +20,23 @@ func open(t *testing.T) *Store {
 
 func TestUsersAndSessions(t *testing.T) {
 	s := open(t)
-	if _, err := s.CreateUser("Bad Name", "longenough", RoleUser, false); err == nil {
+	if _, err := s.CreateUser("Bad Name", "long-enough-pw", RoleUser, false); err == nil {
 		t.Error("invalid username accepted")
 	}
 	if _, err := s.CreateUser("bob", "short", RoleUser, false); err == nil {
 		t.Error("short password accepted")
 	}
-	u, err := s.CreateUser("bob", "longenough", RoleUser, false)
+	u, err := s.CreateUser("bob", "long-enough-pw", RoleUser, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateUser("bob", "longenough", RoleUser, false); err == nil {
+	if _, err := s.CreateUser("bob", "long-enough-pw", RoleUser, false); err == nil {
 		t.Error("duplicate accepted")
 	}
 	if _, err := s.Authenticate("bob", "wrong-password"); err == nil {
 		t.Error("wrong password accepted")
 	}
-	if _, err := s.Authenticate("bob", "longenough"); err != nil {
+	if _, err := s.Authenticate("bob", "long-enough-pw"); err != nil {
 		t.Fatal(err)
 	}
 	token, err := s.CreateSession(u.ID, "1.2.3.4", "test")
@@ -46,7 +49,7 @@ func TestUsersAndSessions(t *testing.T) {
 	if _, err := s.SessionUser("nope"); err == nil {
 		t.Error("unknown token accepted")
 	}
-	if err := s.SetPassword(u.ID, "anotherone"); err != nil {
+	if err := s.SetPassword(u.ID, "another-one-pw"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SessionUser(token); err == nil {
@@ -57,7 +60,7 @@ func TestUsersAndSessions(t *testing.T) {
 	if err := s.UpdateUser(u.ID, UserUpdate{Disabled: &d}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Authenticate("bob", "anotherone"); err == nil {
+	if _, err := s.Authenticate("bob", "another-one-pw"); err == nil {
 		t.Error("disabled user logged in")
 	}
 	if _, err := s.SessionUser(token); err == nil {
@@ -67,7 +70,7 @@ func TestUsersAndSessions(t *testing.T) {
 
 func TestQuotaOverrides(t *testing.T) {
 	s := open(t)
-	u, _ := s.CreateUser("amy", "longenough", RoleUser, false)
+	u, _ := s.CreateUser("amy", "long-enough-pw", RoleUser, false)
 	n, mem := 4, "1g"
 	_ = s.UpdateUser(u.ID, UserUpdate{MaxLabs: &n, Memory: &mem})
 	got, _ := s.User(u.ID)
@@ -83,7 +86,7 @@ func TestQuotaOverrides(t *testing.T) {
 
 func TestProgressAndLabs(t *testing.T) {
 	s := open(t)
-	u, _ := s.CreateUser("pat", "longenough", RoleUser, false)
+	u, _ := s.CreateUser("pat", "long-enough-pw", RoleUser, false)
 	yes, notes := true, "it worked"
 	if err := s.UpdateProgress(u.ID, "a/b", ProgressUpdate{Solved: &yes, Notes: &notes}); err != nil {
 		t.Fatal(err)
@@ -127,5 +130,35 @@ func TestAudit(t *testing.T) {
 	older, _ := s.Audit(AuditQuery{Before: ev[1].ID})
 	if len(older) != 2 {
 		t.Fatalf("paging: %d", len(older))
+	}
+}
+
+func TestPasswordPolicy(t *testing.T) {
+	s := open(t)
+	for _, pw := range []string{"elevenchars", "password1234", "PASSWORD1234", "Qwerty123456", "aaaaaaaaaaaaaaa",
+		"carol-is-great", strings.Repeat("x", 60) + "abcdefghijklm"} {
+		if _, err := s.CreateUser("carol", pw, RoleUser, false); err == nil {
+			t.Errorf("%q accepted", pw)
+		}
+	}
+	u, err := s.CreateUser("carol", "a-decent-passphrase", RoleUser, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pw := range []string{"short", "welcome12345", "i-am-CAROL-ok"} {
+		if err := s.SetPassword(u.ID, pw); err == nil {
+			t.Errorf("SetPassword %q accepted", pw)
+		}
+	}
+	if _, err := HashPassword("12345678"); err == nil {
+		t.Error("HashPassword: short password accepted")
+	}
+	// A hash made under the old 8-character policy still logs in.
+	old, _ := bcrypt.GenerateFromPassword([]byte("oldpass1"), bcrypt.MinCost)
+	if _, err := s.CreateUser("legacy", string(old), RoleUser, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Authenticate("legacy", "oldpass1"); err != nil {
+		t.Errorf("old hash: %v", err)
 	}
 }

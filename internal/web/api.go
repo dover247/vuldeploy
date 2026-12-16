@@ -1560,7 +1560,7 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request, u *store.Us
 	}
 	// The same lockout as logins, by address and by account: a stolen
 	// session must not be a way to guess the password.
-	keys := []lockKey{{"ip:" + clientIP(r), ipRule}, {"pw:" + u.Username, userRule}}
+	keys := []lockKey{{"ip:" + clientIP(r), ipRule}, {"pw:" + u.Username, passwordRule}}
 	if ok, reason := s.authenticate(r, keys, u.Username, body.Current, "account.password_change", "current_password"); ok == nil {
 		if reason == "locked_out" {
 			writeErr(w, http.StatusTooManyRequests, "too many wrong passwords; try again later")
@@ -1574,8 +1574,23 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request, u *store.Us
 		s.fail(w, r, err)
 		return
 	}
-	s.event(r, Event{Name: "account.password_change", Detail: map[string]any{"sessions_revoked": true}})
-	writeJSON(w, 200, map[string]any{"ok": true, "relogin": true})
+	// SetPassword ended every session. Keep this browser logged in, under a
+	// new session ID: the other sessions stay ended.
+	rotated := false
+	if _, err := r.Cookie(Cookie); err == nil && infoOf(r).session != "" {
+		token, err := s.DB.CreateSession(u.ID, clientIP(r), r.UserAgent())
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if _, sess, err := s.DB.Session(token, 0); err == nil {
+			infoOf(r).session = sess.ID
+		}
+		s.setSession(w, r, token)
+		rotated = true
+	}
+	s.event(r, Event{Name: "account.password_change", Detail: map[string]any{"sessions_revoked": "others", "session_rotated": rotated}})
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func (s *Server) apiLogoutOthers(w http.ResponseWriter, r *http.Request, u *store.User) {

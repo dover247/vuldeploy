@@ -92,13 +92,17 @@ Value formats:
   `30d`; `lab_ttl` does not.
 - **Boolean**: `true` or `false` in the file. Environment variables also
   accept `1`, `0`, `yes`, `no`, `on` and `off`.
+- **Address list**: a TOML array of addresses and networks, such as
+  `["172.16.0.0/12", "10.0.0.5"]`. In an environment variable, separate
+  them with commas.
 
 ### Web platform
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `listen` | `0.0.0.0:5600` | Address and port the web server listens on. `vuldeploy serve --listen` overrides it. The image's health check (`vuldeploy healthcheck`) reads this setting, so set it in the config file or `VULDEPLOY_LISTEN` rather than with `--listen`, and publish the same port in `compose.yaml`. |
-| `public_url` | (empty) | The address people use to open vuldeploy, such as `https://lab.example.com`. It is printed at startup. When it starts with `https://`, session cookies get the `Secure` flag and responses carry `Strict-Transport-Security`. Set it whenever vuldeploy is behind an HTTPS reverse proxy. |
+| `public_url` | (empty) | The address people use to open vuldeploy, such as `https://lab.example.com`. It is printed at startup. When it starts with `https://`, session cookies get the `Secure` flag and responses carry `Strict-Transport-Security`. Set it whenever vuldeploy is behind an HTTPS reverse proxy. Without it, `Secure` and HSTS are still used for requests over TLS or from a trusted proxy that sends `X-Forwarded-Proto: https`. |
+| `trusted_proxies` | (empty) | Reverse proxies whose forwarding headers are believed, as an address list. When a request's TCP peer is in this list, vuldeploy takes the client's address from `X-Forwarded-For` (the right-most address that is not itself a trusted proxy) or else `X-Real-IP`, and treats the request as HTTPS when `X-Forwarded-Proto` is `https`. The client address is used for the login lockout, events, the audit log and session checks. From any other peer these headers are ignored. Empty means no proxy: the TCP peer is the client. List only your proxies, and make sure clients cannot reach vuldeploy around them. |
 | `session_idle` | `12h` | A login that is not used for this long ends. `0` means never. Every login also ends 7 days after it started, whatever this setting says. |
 | `audit_retention` | `365d` | Audit log events older than this are deleted, once at startup and then once a day. `0` keeps them forever. |
 
@@ -158,6 +162,9 @@ lab_ttl = "4h"
 expiry_action = "remove"
 
 audit_retention = "180d"
+
+# Behind Traefik or nginx on a Docker network
+trusted_proxies = ["172.16.0.0/12"]
 ```
 
 ## Range files (command line)

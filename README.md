@@ -80,7 +80,7 @@ Compose plugin, and outbound access to GitHub and Docker Hub.
 To keep vuldeploy private to the host, publish the port as
 `"127.0.0.1:5600:5600"` and connect with
 `ssh -L 5600:localhost:5600 you@your-server`. For HTTPS, put it behind a
-reverse proxy and set `public_url`
+reverse proxy, set `public_url` and `trusted_proxies`
 ([docs/security.md](docs/security.md#reverse-proxy-and-tls)). For
 production, pin a version tag instead of `latest`
 ([docs/operations.md](docs/operations.md#versions)).

@@ -36,8 +36,8 @@
       <label class="field"><span>Admin username</span>
         <input name="username" value="admin" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
       <label class="field"><span>Password</span>
-        <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
-      <p id="setup-invalid" class="alert bad" hidden>Use a username of letters and digits and a password of at least 8 characters.</p>
+        <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" required></label>
+      <p id="setup-invalid" class="alert bad" hidden>Use a username of 1 to 20 lowercase letters, digits or '-', and a password of 12 to 72 characters that is not a common password and does not contain the username.</p>
       <button type="submit" class="btn primary block">Create admin and log in</button>
     </form>
     <p id="setup-closed">No admin account was created in the first 15 minutes, so setup is closed. Restart vuldeploy (<code>docker compose restart</code>) and create it right away.</p>
@@ -164,9 +164,10 @@
 
   <h2>Account and sessions</h2>
   <ul>
-    <li>Passwords are 8 to 72 characters. Changing yours logs you out everywhere, including here.</li>
+    <li>Passwords are 12 to 72 characters, not a common password and not containing your username. Changing yours
+      logs you out everywhere else; you stay logged in here.</li>
     <li>Your login ends after a period without use (12 hours by default) and 7 days after you logged in.</li>
-    <li>Five wrong passwords within 15 minutes lock your account for 15 minutes.</li>
+    <li>Five wrong passwords within 15 minutes lock your account from that address for 15 minutes.</li>
     <li>On <a href="#account">Account</a>, check where you're logged in and click <b>Log out other sessions</b> if you
       see one you don't recognise.</li>
   </ul>
@@ -195,7 +196,8 @@
     <h2>Users</h2>
     <ol>
       <li>On <a href="#users">Users</a>, enter a username (1 to 20 lowercase letters, digits or <code>-</code>) and a
-        password of 8 to 72 characters, or click <b>Generate</b>.</li>
+        password of 12 to 72 characters that is not a common password and does not contain the username, or click
+        <b>Generate</b>.</li>
       <li>Choose <b>User</b> or <b>Admin</b> and click <b>Create user</b>. With a generated password, the login is
         copied for you to pass on.</li>
     </ol>
@@ -250,7 +252,8 @@
         restart the container.</li>
       <li>Common settings: <code>user_max_labs</code>, <code>user_memory</code>, <code>user_cpus</code>,
         <code>user_pids</code>, <code>lab_ttl</code>, <code>expiry_action</code>, <code>session_idle</code>,
-        <code>public_url</code>.</li>
+        <code>public_url</code>, <code>trusted_proxies</code> (the reverse proxy, so the platform sees each
+        client's address).</li>
       <li>On the server, <code>docker exec -it vuldeploy vuldeploy --help</code> lists the command-line tools, and
         <code>docker exec vuldeploy vuldeploy doctor</code> checks the installation.</li>
       <li>Forgotten admin password: <code>docker exec -it vuldeploy vuldeploy user passwd NAME</code>.</li>
@@ -269,6 +272,8 @@
       admin to deploy them with internet access.</td></tr>
     <tr><td><b>A lab runs but misbehaves</b></td><td>Check <b>Logs</b>, then <b>Reset</b> it.</td></tr>
     <tr><td><b>Lab limit reached</b></td><td>Stop or remove a lab, or ask an admin to raise your limit.</td></tr>
+    <tr><td><b>"Too many requests"</b></td><td>You sent requests faster than the per-user limit, often from a script.
+      Wait a few seconds.</td></tr>
     <tr><td><b>Too many jobs queued</b></td><td>Wait for your jobs to finish on <a href="#jobs">Jobs</a>, or cancel
       some.</td></tr>
     <tr><td><b>Server low on memory</b></td><td>Remove a lab you don't need, or try again later.</td></tr>

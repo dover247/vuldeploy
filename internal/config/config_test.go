@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,5 +98,31 @@ func TestTemplateParses(t *testing.T) {
 	}
 	if err := WriteTemplate(file, false); err == nil {
 		t.Error("overwrote without force")
+	}
+}
+
+func TestTrustedProxies(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Load(Options{Config: "/nonexistent.toml", StateDir: dir}, map[string]string{})
+	if err != nil || len(s.TrustedProxies) != 0 || s.Values()["trusted_proxies"] != "" {
+		t.Fatalf("default: %v %v", s.TrustedProxies, err)
+	}
+	file := filepath.Join(dir, "c.toml")
+	_ = os.WriteFile(file, []byte(`trusted_proxies = ["172.16.0.0/12", "10.0.0.5", "::ffff:192.168.1.0/120", "fd00::/8"]`), 0o600)
+	if s, err = Load(Options{Config: file, StateDir: dir}, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if v := s.Values()["trusted_proxies"]; v != "172.16.0.0/12,10.0.0.5,192.168.1.0/24,fd00::/8" {
+		t.Errorf("Values = %q", v)
+	}
+	s, err = Load(Options{Config: "/nonexistent.toml", StateDir: dir}, map[string]string{"VULDEPLOY_TRUSTED_PROXIES": "10.0.0.1, 10.1.0.0/16"})
+	if err != nil || len(s.TrustedProxies) != 2 || !s.TrustedProxies[1].Contains(netip.MustParseAddr("10.1.2.3")) {
+		t.Fatalf("env: %v %v", s.TrustedProxies, err)
+	}
+	for _, text := range []string{`trusted_proxies = ["nope"]`, `trusted_proxies = [1]`, `trusted_proxies = "10.0.0.0/33"`} {
+		_ = os.WriteFile(file, []byte(text), 0o600)
+		if _, err := Load(Options{Config: file, StateDir: dir}, map[string]string{}); err == nil {
+			t.Errorf("%q: want an error", text)
+		}
 	}
 }

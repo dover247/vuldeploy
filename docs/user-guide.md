@@ -162,12 +162,13 @@ read its logs or remove it.
 **Account** shows your range, your limits, and your sessions (each browser
 where you are logged in).
 
-- **Change password**: your password must be 8 to 72 characters. Changing
-  it logs you out everywhere, including here.
+- **Change password**: your password must be 12 to 72 characters, not a common password and not containing the username. Changing
+  it logs you out everywhere else; you stay logged in here.
 - **Log out other sessions** ends every session except this one.
 - A session ends after 12 hours without use (your admin can change this),
   and 7 days after you logged in.
-- Five wrong passwords within 15 minutes lock your account for 15 minutes.
+- Five wrong passwords within 15 minutes lock your account from that
+  address for 15 minutes. Logins from other addresses are not affected.
 
 ## Keyboard shortcuts
 

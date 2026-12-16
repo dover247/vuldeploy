@@ -105,7 +105,7 @@ func TestEventShape(t *testing.T) {
 		t.Errorf("audit row: %+v", rows)
 	}
 	// Success is INFO; an invalid name is logged quoted, not as the actor.
-	e.login("amy", "userpass1")
+	e.login("amy", "user-pass-2026x")
 	if ok := log.find("auth.login", func(m map[string]any) bool { return m["result"] == "success" }); len(ok) != 1 || ok[0]["level"] != "INFO" || ok[0]["session"] == nil {
 		t.Errorf("success event: %v", ok)
 	}
@@ -138,7 +138,7 @@ func TestLoginLockoutRace(t *testing.T) {
 		t.Error("no lockout event")
 	}
 	// The address is locked, even with the right password.
-	if loc := e.tryLogin("amy", "userpass1"); loc != "/?login=locked" {
+	if loc := e.tryLogin("amy", "user-pass-2026x"); loc != "/?login=locked" {
 		t.Errorf("locked address logged in: %s", loc)
 	}
 }
@@ -146,20 +146,20 @@ func TestLoginLockoutRace(t *testing.T) {
 func TestUserLockout(t *testing.T) {
 	e := setup(t, true)
 	log := e.capture()
-	for i := 0; i < userRule.limit; i++ {
+	for i := 0; i < userIPRule.limit; i++ {
 		e.tryLogin("amy", "wrong-one")
 	}
-	if loc := e.tryLogin("amy", "userpass1"); loc != "/?login=locked" {
+	if loc := e.tryLogin("amy", "user-pass-2026x"); loc != "/?login=locked" {
 		t.Errorf("locked user logged in: %s", loc)
 	}
-	if l := log.find("auth.lockout", func(m map[string]any) bool { return m["detail"].(map[string]any)["scope"] == "user" }); len(l) != 1 {
+	if l := log.find("auth.lockout", func(m map[string]any) bool { return m["detail"].(map[string]any)["scope"] == "user_ip" }); len(l) != 1 {
 		t.Errorf("lockout events: %v", l)
 	}
 	// Another account from the same address still works: 6 failures < 10.
-	e.login("boss", "adminpass1")
+	e.login("boss", "admin-pass-2026x")
 	// Basic auth goes through the same lockout.
 	req, _ := http.NewRequest("GET", e.srv.URL+"/api/me", nil)
-	req.SetBasicAuth("amy", "userpass1")
+	req.SetBasicAuth("amy", "user-pass-2026x")
 	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != 401 {
 		t.Errorf("basic auth of a locked user: %v %v", res.StatusCode, err)
 	}
@@ -173,19 +173,19 @@ func TestUserLockout(t *testing.T) {
 func TestPasswordChangeLockout(t *testing.T) {
 	e := setup(t, true)
 	log := e.capture()
-	c := e.login("amy", "userpass1")
-	for i := 0; i < userRule.limit; i++ {
-		if code, _ := e.json(c, "POST", "/api/account/password", `{"current":"wrong-one","new":"newpass123"}`); code != 422 {
+	c := e.login("amy", "user-pass-2026x")
+	for i := 0; i < passwordRule.limit; i++ {
+		if code, _ := e.json(c, "POST", "/api/account/password", `{"current":"wrong-one","new":"new-pass-2026xy"}`); code != 422 {
 			t.Fatalf("wrong current password: %d", code)
 		}
 	}
-	if code, _ := e.json(c, "POST", "/api/account/password", `{"current":"userpass1","new":"newpass123"}`); code != 429 {
-		t.Errorf("after %d wrong passwords: %d", userRule.limit, code)
+	if code, _ := e.json(c, "POST", "/api/account/password", `{"current":"user-pass-2026x","new":"new-pass-2026xy"}`); code != 429 {
+		t.Errorf("after %d wrong passwords: %d", passwordRule.limit, code)
 	}
-	if l := log.find("account.password_change", func(m map[string]any) bool { return m["result"] == "failure" }); len(l) != userRule.limit+1 {
+	if l := log.find("account.password_change", func(m map[string]any) bool { return m["result"] == "failure" }); len(l) != passwordRule.limit+1 {
 		t.Errorf("%d failure events", len(l))
 	}
-	if u, _ := e.db.Authenticate("amy", "userpass1"); u == nil {
+	if u, _ := e.db.Authenticate("amy", "user-pass-2026x"); u == nil {
 		t.Error("password changed while locked")
 	}
 }
@@ -194,7 +194,7 @@ func TestIdleSessionAndCookie(t *testing.T) {
 	e := setup(t, true)
 	e.s.S.SessionIdle = time.Second
 	e.s.S.PublicURL = "https://lab.example.net"
-	res, _ := e.do(e.client(), "POST", "/login", url.Values{"username": {"amy"}, "password": {"userpass1"}}.Encode(),
+	res, _ := e.do(e.client(), "POST", "/login", url.Values{"username": {"amy"}, "password": {"user-pass-2026x"}}.Encode(),
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 	var cookie *http.Cookie
 	for _, c := range res.Cookies() {
@@ -246,7 +246,7 @@ func TestSecurityHeaders(t *testing.T) {
 
 func TestMemoryZeroRejected(t *testing.T) {
 	e := setup(t, true)
-	for _, who := range [][2]string{{"boss", "adminpass1"}, {"amy", "userpass1"}} {
+	for _, who := range [][2]string{{"boss", "admin-pass-2026x"}, {"amy", "user-pass-2026x"}} {
 		c := e.login(who[0], who[1])
 		for _, mem := range []string{"0", "5m", "1k"} {
 			code, out := e.json(c, "POST", "/api/actions/up", `{"envs":["1"],"memory":"`+mem+`"}`)
@@ -255,7 +255,7 @@ func TestMemoryZeroRejected(t *testing.T) {
 			}
 		}
 	}
-	admin := e.login("boss", "adminpass1")
+	admin := e.login("boss", "admin-pass-2026x")
 	amy, _ := e.db.UserByName("amy")
 	if code, _ := e.json(admin, "PATCH", "/api/admin/users/"+strconvI(amy.ID), `{"memory":"0"}`); code != 422 {
 		t.Errorf("quota memory 0: %d", code)
@@ -271,7 +271,7 @@ func TestHistoryHidesHiddenLabs(t *testing.T) {
 	_ = e.db.Record(store.Event{User: "amy", Action: "lab.stop", Target: "mystery-ab12", Detail: "error=redis-1 failed",
 		Extra: []byte(`{"hidden":true,"env":"redis/unacc"}`)})
 	_ = e.db.Record(store.Event{User: "amy", Action: "lab.stop", Target: "[1] a/b", Detail: "by=me"})
-	c := e.login("amy", "userpass1")
+	c := e.login("amy", "user-pass-2026x")
 	_, text := e.do(c, "GET", "/api/history", "", nil)
 	if strings.Contains(text, "redis") {
 		t.Errorf("history gives a hidden lab away: %s", text)
@@ -301,7 +301,7 @@ func TestJobLimitAndOwnership(t *testing.T) {
 		}
 		ids = append(ids, j.ID)
 	}
-	c := e.login("amy", "userpass1")
+	c := e.login("amy", "user-pass-2026x")
 	if code, out := e.json(c, "POST", "/api/actions/destroy", `{}`); code != 429 || !strings.Contains(out["error"].(string), "too many jobs") {
 		t.Errorf("past the job limit: %d %v", code, out)
 	}
@@ -327,7 +327,7 @@ func TestContain(t *testing.T) {
 	e := setup(t, true)
 	log := e.capture()
 	amy, _ := e.db.UserByName("amy")
-	user := e.login("amy", "userpass1")
+	user := e.login("amy", "user-pass-2026x")
 	started := make(chan struct{})
 	job, _ := e.s.Jobs.Run(jobs.Spec{UserID: amy.ID, User: "amy", Title: "slow"}, func(ctx context.Context, out *jobs.Output) error {
 		close(started)
@@ -335,7 +335,7 @@ func TestContain(t *testing.T) {
 		return ctx.Err()
 	})
 	<-started
-	admin := e.login("boss", "adminpass1")
+	admin := e.login("boss", "admin-pass-2026x")
 	id := strconvI(amy.ID)
 
 	// Admins only, and same origin only.
@@ -385,8 +385,8 @@ func TestAdminSessionEndpoints(t *testing.T) {
 	e := setup(t, true)
 	log := e.capture()
 	amy, _ := e.db.UserByName("amy")
-	user := e.login("amy", "userpass1")
-	admin := e.login("boss", "adminpass1")
+	user := e.login("amy", "user-pass-2026x")
+	admin := e.login("boss", "admin-pass-2026x")
 	id := strconvI(amy.ID)
 	if code, _ := e.json(user, "GET", "/api/admin/users/"+id+"/sessions", ""); code != 403 {
 		t.Errorf("user lists sessions: %d", code)
@@ -421,8 +421,8 @@ func TestAdminSessionEndpoints(t *testing.T) {
 
 func TestAuditExport(t *testing.T) {
 	e := setup(t, true)
-	user := e.login("amy", "userpass1")
-	admin := e.login("boss", "adminpass1")
+	user := e.login("amy", "user-pass-2026x")
+	admin := e.login("boss", "admin-pass-2026x")
 	if code, _ := e.json(user, "GET", "/api/admin/audit/export", ""); code != 403 {
 		t.Errorf("user export: %d", code)
 	}

@@ -108,13 +108,17 @@ type Settings struct {
 	SessionIdle    time.Duration // a login unused this long ends (0 = never)
 	AuditRetention time.Duration // audit events are kept this long (0 = forever)
 
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For,
+	// X-Real-IP and X-Forwarded-Proto headers are believed (none = no proxy).
+	TrustedProxies []netip.Prefix
+
 	ConfigFile string
 	Origins    map[string]string
 }
 
 type key struct {
 	name string
-	kind string // str, bool, int, dur
+	kind string // str, bool, int, dur, list
 }
 
 var keys = []key{
@@ -126,6 +130,7 @@ var keys = []key{
 	{"user_risky_envs", "bool"}, {"min_free_memory_mb", "int"},
 	{"user_pids", "int"}, {"user_cpus", "str"}, {"user_log_size", "str"},
 	{"session_idle", "dur"}, {"audit_retention", "dur"},
+	{"trusted_proxies", "list"},
 }
 
 // Keys returns the setting names in display order.
@@ -195,6 +200,7 @@ func defaults(env map[string]string) map[string]any {
 		"min_free_memory_mb": int64(1024),
 		"user_pids":          int64(512), "user_cpus": "1.0", "user_log_size": "10m",
 		"session_idle": "12h", "audit_retention": "365d",
+		"trusted_proxies": "",
 	}
 }
 
@@ -405,6 +411,9 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	if s.AuditRetention, perr = ParseDays(retention); perr != nil {
 		return nil, fail("audit_retention", "must be a duration such as 365d or 720h, or 0")
 	}
+	if s.TrustedProxies, perr = ParseProxies(values["trusted_proxies"]); perr != nil {
+		return nil, fail("trusted_proxies", perr.Error())
+	}
 	if s.ExpiryAction != "stop" && s.ExpiryAction != "remove" {
 		return nil, fail("expiry_action", `must be "stop" or "remove"`)
 	}
@@ -412,6 +421,47 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 		return nil, fail("network", "use letters, digits, '-' and '_'")
 	}
 	return s, nil
+}
+
+// ParseProxies parses trusted_proxies: a TOML array or a comma or space
+// separated string of addresses and networks, such as "10.0.0.5" or
+// "172.16.0.0/12". An address stands for itself (/32 or /128).
+func ParseProxies(v any) ([]netip.Prefix, error) {
+	var items []string
+	switch x := v.(type) {
+	case string:
+		items = strings.FieldsFunc(x, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+	case []any:
+		for _, e := range x {
+			str, ok := e.(string)
+			if !ok {
+				return nil, fmt.Errorf("must be a list of addresses or networks such as \"172.16.0.0/12\"")
+			}
+			items = append(items, strings.TrimSpace(str))
+		}
+	default:
+		return nil, fmt.Errorf("must be a list of addresses or networks such as \"172.16.0.0/12\"")
+	}
+	var out []netip.Prefix
+	for _, item := range items {
+		if item == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(item); err == nil {
+			if p.Addr().Is4In6() && p.Bits() >= 96 {
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
+			out = append(out, p.Masked())
+			continue
+		}
+		a, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an address or a network such as \"172.16.0.0/12\"", item)
+		}
+		a = a.Unmap()
+		out = append(out, netip.PrefixFrom(a, a.BitLen()))
+	}
+	return out, nil
 }
 
 // ParseDays parses a duration such as 12h, 30m or 365d; "" and "0" are 0.
@@ -469,7 +519,20 @@ func (s *Settings) Values() map[string]string {
 		"user_log_size":   s.UserLogSize,
 		"session_idle":    showDays(s.SessionIdle),
 		"audit_retention": showDays(s.AuditRetention),
+		"trusted_proxies": showProxies(s.TrustedProxies),
 	}
+}
+
+func showProxies(ps []netip.Prefix) string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		if p.IsSingleIP() {
+			out[i] = p.Addr().String()
+		} else {
+			out[i] = p.String()
+		}
+	}
+	return strings.Join(out, ",")
 }
 
 // Template is the commented config file written by 'config --init'.
@@ -509,6 +572,10 @@ const Template = `# vuldeploy configuration. Every key is optional; remove the l
 # user_log_size = "10m"      # log size per user container (3 files are kept), "0" = no rotation
 # session_idle = "12h"       # a login unused this long ends (logins last 7 days at most)
 # audit_retention = "365d"   # audit events older than this are deleted, 0 = keep
+# Reverse proxies allowed to set X-Forwarded-For, X-Real-IP and
+# X-Forwarded-Proto. Leave empty unless vuldeploy is only reachable
+# through these proxies.
+# trusted_proxies = ["172.16.0.0/12"]
 `
 
 // WriteTemplate writes Template to path.

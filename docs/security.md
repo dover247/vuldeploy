@@ -68,17 +68,35 @@ What this does not protect against:
 
 ## Accounts and sessions
 
-- Passwords are 8 to 72 characters and stored as bcrypt hashes (cost 12).
+- Passwords are stored as bcrypt hashes (cost 12). New and changed
+  passwords must be 12 to 72 bytes, not a common password from a built-in
+  list, and must not contain the username; this applies to the setup form,
+  the web app, the API and the CLI. Passwords set under older rules keep
+  working until they are changed. There is no second factor: give admins
+  long, unique passwords.
 - Failed logins are limited per address (10 in 5 minutes locks it for 5
-  minutes) and per username (5 in 15 minutes locks it for 15 minutes), and
-  each failure waits one second. Password changes from a logged-in session
-  use the same limits, so a stolen session cannot be used to guess the
-  password.
+  minutes) and per username and address (5 in 15 minutes locks that
+  username from that address for 15 minutes), and each failure waits one
+  second. A stranger guessing an account's password only locks themselves
+  out of it. A username that reaches 20 failures in 15 minutes from any
+  addresses is throttled: each attempt waits 1 second, doubling up to 15,
+  but the right password still logs in (`auth.throttle`). Password changes
+  from a logged-in session lock after 5 wrong current passwords in 15
+  minutes, so a stolen session cannot be used to guess the password.
+  Repeated refused attempts are all on standard output, but the audit log
+  keeps one row a minute per address and name. `vuldeploy user passwd` is
+  the break-glass way back in, and a restart clears every lockout.
+- Logged-in API requests are rate limited per user (see
+  [api.md](api.md#rate-limit)); endpoints that run Docker have a tighter
+  limit.
 - Sessions end after `session_idle` without use (default 12 hours) and 7
-  days after login at most. Changing or resetting a password, or disabling
-  the account, ends all of the user's sessions.
+  days after login at most. Resetting a password or disabling the account
+  ends all of the user's sessions. Changing your own password ends your
+  other sessions and gives this one a new ID.
 - Session cookies are `HttpOnly` and `SameSite=Strict`, and `Secure` over
-  HTTPS. Only a SHA-256 hash of the session token is stored.
+  HTTPS (TLS, a trusted proxy's `X-Forwarded-Proto: https`, or an
+  `https://` `public_url`). Only a SHA-256 hash of the session token is
+  stored.
 - Cross-site requests are refused using `Sec-Fetch-Site` and `Origin`.
 - Pages are served with a strict Content Security Policy (no inline
   scripts or styles), `X-Frame-Options: DENY`, `nosniff`, a same-origin
@@ -126,11 +144,13 @@ To put it behind a reverse proxy:
    shared network instead.
 
 2. Set `public_url` to the HTTPS address, so cookies get the `Secure` flag
-   and responses carry HSTS:
+   and responses carry HSTS, and list the proxy in `trusted_proxies` so
+   vuldeploy sees each client's address:
 
    ```yaml
    environment:
      VULDEPLOY_PUBLIC_URL: "https://lab.example.com"
+     VULDEPLOY_TRUSTED_PROXIES: "127.0.0.1"   # or the proxy's Docker network, such as 172.16.0.0/12
    ```
 
 3. Pass the original `Host` header to vuldeploy. Browsers that do not send
@@ -162,17 +182,25 @@ server {
 }
 ```
 
-**Client addresses behind a proxy.** vuldeploy uses the TCP peer address
-and does not read `X-Forwarded-For`. Behind a proxy:
+**Client addresses behind a proxy.** By default vuldeploy uses the TCP
+peer address and ignores `X-Forwarded-For`, `X-Real-IP` and
+`X-Forwarded-Proto`, so a client cannot choose its own address. Behind a
+proxy that is not in `trusted_proxies`:
 
 - every event and session shows the proxy's address;
 - the per-address login limit (10 failures in 5 minutes) applies to all
   users together, so one person mistyping, or an attacker, can lock
-  everyone out for 5 minutes. The per-username limit still works;
+  everyone out for 5 minutes;
 - `auth.session_ip_change` events do not fire.
 
-Rely on the proxy's own access log for client addresses, and consider rate
-limiting `/login` in the proxy.
+With the proxy in `trusted_proxies`, vuldeploy takes the client's address
+from the right-most `X-Forwarded-For` entry that is not a trusted proxy
+(addresses further left were sent by the client and may be forged), or
+from `X-Real-IP`. Events then carry both `ip` (the client) and `peer_ip`
+(the proxy). The proxy must append to `X-Forwarded-For` or set
+`X-Real-IP` itself; Caddy, Traefik and nginx with
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` do. Make
+sure clients cannot reach vuldeploy except through the proxy.
 
 ## The Docker socket
 
@@ -216,7 +244,8 @@ Before users log in:
 - [ ] Port 5600 is published on `127.0.0.1` (behind a proxy or SSH tunnel)
       or firewalled to your lab network, using `DOCKER-USER` rules.
 - [ ] The first admin was created right after installing.
-- [ ] `public_url` is set to the HTTPS address if you use a proxy.
+- [ ] `public_url` is set to the HTTPS address if you use a proxy, and
+      `trusted_proxies` lists the proxy and nothing else.
 - [ ] The image is pinned to a version tag, not `latest`.
 - [ ] Only people you trust with root on the host are admins, or are in
       the host's `docker` group.
@@ -231,7 +260,7 @@ Monitoring:
 
 - [ ] The container's output goes to your log system
       ([monitoring.md](monitoring.md)), with Docker log rotation set.
-- [ ] Alerts exist for `auth.lockout`, `authz.denied`,
+- [ ] Alerts exist for `auth.lockout`, `auth.throttle`, `authz.denied`,
       `user.role_change`, `setup.attempt` and `http.csrf_rejected`.
 - [ ] `audit_retention` matches your retention policy.
 - [ ] Backups of the `vuldeploy` volume run and have been restored once

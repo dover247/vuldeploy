@@ -51,6 +51,9 @@ type Event struct {
 	Status    int    // HTTP status of the response, when known
 	RequestID string // default: the request's
 	Detail    map[string]any
+	// StdoutOnly leaves the event out of the audit log: a repeat that
+	// sample left out.
+	StdoutOnly bool
 }
 
 // reqInfo is what the server knows about a request; the handler fills it in.
@@ -58,6 +61,9 @@ type reqInfo struct {
 	id      string
 	user    *store.User
 	session string // first 12 characters of the session hash
+	ip      string // the client's address (see resolveClient)
+	peer    string // the TCP peer's address, when it differs from ip
+	https   bool   // the client used HTTPS, directly or at a trusted proxy
 }
 
 type infoKey struct{}
@@ -79,9 +85,14 @@ func requestID(r *http.Request) string { return infoOf(r).id }
 
 func newRequestID() string { return hex.EncodeToString(randomBytes(8)) }
 
-// withRequestInfo gives every request an ID, sent back as X-Request-ID.
-func withRequestInfo(r *http.Request, w http.ResponseWriter) *http.Request {
+// withRequestInfo gives every request an ID, sent back as X-Request-ID,
+// and resolves the client's address and scheme.
+func (s *Server) withRequestInfo(r *http.Request, w http.ResponseWriter) *http.Request {
 	info := &reqInfo{id: newRequestID()}
+	info.ip, info.peer, info.https = s.resolveClient(r)
+	if info.peer == info.ip {
+		info.peer = ""
+	}
 	w.Header().Set("X-Request-ID", info.id)
 	return r.WithContext(context.WithValue(r.Context(), infoKey{}, info))
 }
@@ -179,6 +190,7 @@ func (s *Server) event(r *http.Request, e Event) {
 	add("actor_raw", e.ActorRaw)
 	add("role", e.Role)
 	add("ip", ip)
+	add("peer_ip", info.peer)
 	add("ua", ua)
 	add("method", method)
 	add("path", path)
@@ -205,11 +217,14 @@ func (s *Server) event(r *http.Request, e Event) {
 		attrs = append(attrs, slog.Any("detail", e.Detail))
 	}
 	s.eventLogger().LogAttrs(context.Background(), e.Level, e.Name, attrs...)
+	if e.StdoutOnly {
+		return
+	}
 
 	// Audit log.
 	extra := map[string]any{}
 	for k, v := range map[string]string{"role": e.Role, "session": info.session, "method": method, "path": path,
-		"network": e.Network, "env": e.Env, "lab": e.Lab, "actor_raw": e.ActorRaw} {
+		"network": e.Network, "env": e.Env, "lab": e.Lab, "actor_raw": e.ActorRaw, "peer_ip": info.peer} {
 		if v != "" {
 			extra[k] = v
 		}
@@ -259,6 +274,38 @@ func summary(e Event) string {
 		parts = append(parts, fmt.Sprintf("%s=%v", k, v))
 	}
 	return strings.Join(parts, " ")
+}
+
+type sampled struct {
+	at      time.Time
+	skipped int
+}
+
+// sample keeps an anonymous flood out of the audit log: it reports
+// whether an event with this key is the first within every, and if so how
+// many were left out since the last first one.
+func (s *Server) sample(key string, every time.Duration) (first bool, skipped int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if x, ok := s.samples[key]; ok && now.Sub(x.at) < every {
+		x.skipped++
+		return false, 0
+	} else if ok {
+		skipped = x.skipped
+	}
+	if len(s.samples) >= maxTracked {
+		for k, x := range s.samples {
+			if now.Sub(x.at) > time.Hour {
+				delete(s.samples, k)
+			}
+		}
+		if len(s.samples) >= maxTracked {
+			clear(s.samples)
+		}
+	}
+	s.samples[key] = &sampled{at: now}
+	return true, skipped
 }
 
 // rateLimited reports whether an event with this key was recorded within
