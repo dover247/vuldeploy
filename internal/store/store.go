@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -325,12 +326,24 @@ func HashPassword(password string) (string, error) {
 	if err := checkPassword("", password); err != nil {
 		return "", err
 	}
-	h, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	h, err := bcrypt.GenerateFromPassword([]byte(password), HashCost)
 	return string(h), err
 }
 
+// HashCost is the bcrypt cost of new password hashes. Tests lower it to
+// bcrypt.MinCost so they run quickly; nothing else should change it.
+var HashCost = 12
+
 // dummyHash makes a check for an unknown user take as long as a real one.
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("not a real password"), 12)
+var (
+	dummyOnce sync.Once
+	dummy     []byte
+)
+
+func dummyHash() []byte {
+	dummyOnce.Do(func() { dummy, _ = bcrypt.GenerateFromPassword([]byte("not a real password"), HashCost) })
+	return dummy
+}
 
 // CheckPassword verifies a password against a stored bcrypt hash.
 func CheckPassword(stored, password string) bool {
@@ -474,7 +487,7 @@ func (e *AuthError) Error() string { return "wrong username or password" }
 func (s *Store) Authenticate(username, password string) (*User, error) {
 	u, err := s.UserByName(username)
 	if errors.Is(err, ErrNotFound) {
-		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+		_ = bcrypt.CompareHashAndPassword(dummyHash(), []byte(password))
 		return nil, &AuthError{ReasonUnknownUser}
 	}
 	if err != nil {

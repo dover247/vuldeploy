@@ -14,12 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/dover247/vuldeploy/internal/jobs"
 	"github.com/dover247/vuldeploy/internal/store"
 )
 
 func TestMain(m *testing.M) {
-	failDelay = 0 // keep failed logins fast in tests
+	failDelay = 0                   // keep failed logins fast in tests
+	store.HashCost = bcrypt.MinCost // and password hashing
 	os.Exit(m.Run())
 }
 
