@@ -107,7 +107,7 @@ func TestLastAdminRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if n, _ := e.db.AdminCount(); n != 1 {
+	if n := adminCount(e.db); n != 1 {
 		t.Fatalf("%d admins left (%v)", n, codes)
 	}
 	// The loser is refused as the last admin (422) or, if the winner was
@@ -211,4 +211,15 @@ func TestRangeOwnerAndRearm(t *testing.T) {
 	if m, _ := e.db.Lab("vdu-amy-x"); m.Expires != nil {
 		t.Errorf("lab_ttl 0 kept an expiry")
 	}
+}
+
+func adminCount(db *store.Store) int {
+	us, _ := db.Users()
+	n := 0
+	for _, u := range us {
+		if u.Role == store.RoleAdmin && !u.Disabled {
+			n++
+		}
+	}
+	return n
 }

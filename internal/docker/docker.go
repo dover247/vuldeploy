@@ -240,12 +240,6 @@ func NetworkRemove(ctx context.Context, name string) error {
 	return err
 }
 
-// NetworkConnect attaches a container to a network.
-func NetworkConnect(ctx context.Context, network, container string) error {
-	_, err := Run(ctx, nil, "network", "connect", network, container)
-	return err
-}
-
 // NetworkDisconnect detaches a container from a network.
 func NetworkDisconnect(ctx context.Context, network, container string) error {
 	_, err := Run(ctx, nil, "network", "disconnect", network, container)
@@ -335,15 +329,6 @@ func Containers(ctx context.Context, labels ...string) ([]Container, error) {
 		return nil, err
 	}
 	return Inspect(ctx, strings.Fields(out)...)
-}
-
-// ContainerInspect returns one container, or nil if it does not exist.
-func ContainerInspect(ctx context.Context, name string) (*Container, error) {
-	cs, err := Inspect(ctx, name)
-	if err != nil || len(cs) == 0 {
-		return nil, err
-	}
-	return &cs[0], nil
 }
 
 // ImageArch returns an image's architecture, or "".

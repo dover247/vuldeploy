@@ -30,7 +30,7 @@ func TestAuthReasons(t *testing.T) {
 		t.Errorf("bad password: %s", r)
 	}
 	d := true
-	_ = s.UpdateUser(u.ID, UserUpdate{Disabled: &d})
+	_, _ = s.ChangeUser(u.ID, UserUpdate{Disabled: &d})
 	if r := reason("bob", "long-enough-pw"); r != ReasonDisabled {
 		t.Errorf("disabled: %s", r)
 	}

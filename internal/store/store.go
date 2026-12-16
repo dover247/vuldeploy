@@ -528,12 +528,6 @@ type UserChange struct {
 	Sessions      int // sessions ended because the update disabled the account
 }
 
-// UpdateUser changes role, disabled state or quotas; see ChangeUser.
-func (s *Store) UpdateUser(id int64, up UserUpdate) error {
-	_, err := s.ChangeUser(id, up)
-	return err
-}
-
 // ChangeUser validates an update, then applies all of it in one transaction,
 // or nothing. Disabling ends the account's sessions in the same transaction.
 // It returns ErrLastAdmin, and changes nothing, when the update would leave
@@ -598,13 +592,6 @@ func (s *Store) ChangeUser(id int64, up UserUpdate) (*UserChange, error) {
 		return nil, err
 	}
 	return ch, nil
-}
-
-// AdminCount returns the number of enabled admins.
-func (s *Store) AdminCount() (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM users WHERE role = 'admin' AND disabled = 0`).Scan(&n)
-	return n, err
 }
 
 // DeleteUser removes an account, its sessions and its progress. It returns
@@ -707,16 +694,6 @@ func (s *Store) Session(token string, idle time.Duration) (*User, *Session, erro
 func (s *Store) SetSessionIP(token, ip string) error {
 	_, err := s.db.Exec(`UPDATE sessions SET ip = ? WHERE id = ?`, ip, hashToken(token))
 	return err
-}
-
-// DeleteSessions ends every session of a user and returns how many.
-func (s *Store) DeleteSessions(userID int64) (int, error) {
-	res, err := s.db.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID)
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	return int(n), nil
 }
 
 var sessionIDRe = regexp.MustCompile(`^[0-9a-f]{12}$`)
@@ -1000,11 +977,6 @@ func Clean(s string, n int) string {
 		}
 	}
 	return s
-}
-
-// Log records a simple audit event.
-func (s *Store) Log(user, ip, action, target, detail string) error {
-	return s.Record(Event{User: user, IP: ip, Action: action, Target: target, Detail: detail})
 }
 
 // Record stores an audit event; Time 0 means now.

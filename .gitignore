@@ -7,5 +7,4 @@
 *.db-wal
 
 # Build output
-/dist/
 /vuldeploy

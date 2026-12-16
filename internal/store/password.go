@@ -47,6 +47,3 @@ func checkPassword(username, password string) error {
 	}
 	return nil
 }
-
-// CheckNewPassword reports whether password may be set for username.
-func CheckNewPassword(username, password string) error { return checkPassword(username, password) }

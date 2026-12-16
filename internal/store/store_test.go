@@ -57,7 +57,7 @@ func TestUsersAndSessions(t *testing.T) {
 	}
 	d := true
 	token, _ = s.CreateSession(u.ID, "", "")
-	if err := s.UpdateUser(u.ID, UserUpdate{Disabled: &d}); err != nil {
+	if _, err := s.ChangeUser(u.ID, UserUpdate{Disabled: &d}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Authenticate("bob", "another-one-pw"); err == nil {
@@ -72,12 +72,12 @@ func TestQuotaOverrides(t *testing.T) {
 	s := open(t)
 	u, _ := s.CreateUser("amy", "long-enough-pw", RoleUser, false)
 	n, mem := 4, "1g"
-	_ = s.UpdateUser(u.ID, UserUpdate{MaxLabs: &n, Memory: &mem})
+	_, _ = s.ChangeUser(u.ID, UserUpdate{MaxLabs: &n, Memory: &mem})
 	got, _ := s.User(u.ID)
 	if got.MaxLabs == nil || *got.MaxLabs != 4 || got.Memory == nil || *got.Memory != "1g" {
 		t.Fatalf("got %+v", got)
 	}
-	_ = s.UpdateUser(u.ID, UserUpdate{ClearMaxLabs: true, ClearMemory: true})
+	_, _ = s.ChangeUser(u.ID, UserUpdate{ClearMaxLabs: true, ClearMemory: true})
 	got, _ = s.User(u.ID)
 	if got.MaxLabs != nil || got.Memory != nil {
 		t.Fatalf("not cleared: %+v", got)
@@ -116,9 +116,9 @@ func TestProgressAndLabs(t *testing.T) {
 func TestAudit(t *testing.T) {
 	s := open(t)
 	for _, a := range []string{"login", "deploy", "deploy"} {
-		s.Log("ann", "1.1.1.1", a, "t", "")
+		_ = s.Record(Event{User: "ann", IP: "1.1.1.1", Action: a, Target: "t"})
 	}
-	s.Log("ben", "", "deploy", "t", "")
+	_ = s.Record(Event{User: "ben", Action: "deploy", Target: "t"})
 	ev, _ := s.Audit(AuditQuery{User: "ann", Action: "deploy"})
 	if len(ev) != 2 {
 		t.Fatalf("got %d events", len(ev))

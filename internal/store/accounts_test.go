@@ -116,7 +116,7 @@ func TestLastAdminGuardConcurrent(t *testing.T) {
 			}()
 		}
 		wg.Wait()
-		if n, _ := s1.AdminCount(); n < 1 {
+		if n, _ := adminCount(s1); n < 1 {
 			t.Fatalf("round %d: no enabled admin left (%v)", round, errs)
 		}
 		refused := 0
@@ -190,4 +190,10 @@ func TestBackfillAuditUserID(t *testing.T) {
 			t.Errorf("%s attributed: %v", u, got[u])
 		}
 	}
+}
+
+func adminCount(s *Store) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM users WHERE role = 'admin' AND disabled = 0`).Scan(&n)
+	return n, err
 }

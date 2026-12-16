@@ -120,7 +120,6 @@ kbd { font-size: 10.5px; padding: 1px 5px; border: 1px solid var(--line-2); bord
 .i { display: inline-flex; width: 16px; height: 16px; flex: none; }
 .i svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
 .i.lg { width: 20px; height: 20px; }
-.i.xl { width: 28px; height: 28px; }
 .i.fill svg { fill: currentColor; }
 .star .i svg { fill: none; }
 .star.on .i svg, .list-plain .star .i svg { fill: currentColor; }
@@ -261,7 +260,6 @@ input[type=checkbox]:checked::after { content: ""; width: 8px; height: 4.5px; bo
 
 /* Panels -------------------------------------------------------------------- */
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
-.panel.pad { padding: 18px 20px; }
 .section { margin-top: 28px; }
 .section-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; min-height: 32px; }
 .section-head h2 { font-size: 11.5px; font-weight: 680; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); }
@@ -544,7 +542,6 @@ dialog::backdrop { background: rgba(3, 5, 8, .62); backdrop-filter: blur(2px); }
 .markdown table.grid { border: 1px solid var(--line); border-radius: var(--radius-sm); margin: 10px 0; }
 .markdown ul, .markdown ol { padding-left: 22px; }
 .markdown a { word-break: break-word; }
-.markdown .addr-hl { color: var(--accent); font-weight: 600; }
 
 /* Toasts ------------------------------------------------------------------------ */
 #toasts { position: fixed; inset: auto 20px 20px auto; margin: 0; padding: 0; border: 0; background: transparent; overflow: visible; color: var(--text);
