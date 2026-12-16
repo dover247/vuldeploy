@@ -131,7 +131,7 @@ func TestSecurityWarningsTopLevel(t *testing.T) {
 		{"network external", "networks", `{"external": true, "name": "frontend"}`, "is external"},
 		{"network driver", "networks", `{"driver": "macvlan"}`, `uses the driver "macvlan"`},
 		{"network fixed name", "networks", `{"name": "vdu-bob"}`, `uses the fixed name "vdu-bob"`},
-		{"network ipam", "networks", `{"ipam": {"config": [{"subnet": "10.69.0.0/16"}]}}`, "sets its own addresses"},
+		{"network ipam", "networks", `{"ipam": {"config": [{"subnet": "10.99.0.0/16"}]}}`, "sets its own addresses"},
 		{"config outside", "configs", `{"file": "/etc/shadow"}`, "reads /etc/shadow"},
 		{"secret outside", "secrets", `{"file": "/data/vuldeploy.db"}`, "reads /data/vuldeploy.db"},
 		{"secret external", "secrets", `{"external": true}`, "is external"},
