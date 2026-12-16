@@ -97,3 +97,30 @@ func TestTemplateParses(t *testing.T) {
 		t.Error("overwrote without force")
 	}
 }
+
+// lab_ttl takes the same durations as session_idle and audit_retention.
+func TestDurationsAcceptDays(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "c.toml")
+	_ = os.WriteFile(file, []byte("lab_ttl = \"1d\"\nsession_idle = \"2d\"\naudit_retention = \"30d\"\n"), 0o600)
+	s, err := Load(Options{Config: file, StateDir: dir}, map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.LabTTL != 24*time.Hour || s.SessionIdle != 48*time.Hour || s.AuditRetention != 30*24*time.Hour {
+		t.Fatalf("settings = %v %v %v", s.LabTTL, s.SessionIdle, s.AuditRetention)
+	}
+	if v := s.Values()["lab_ttl"]; v != "1d" {
+		t.Errorf("Values lab_ttl = %q", v)
+	}
+	s, err = Load(Options{Config: file, StateDir: dir}, map[string]string{"VULDEPLOY_LAB_TTL": "90m"})
+	if err != nil || s.LabTTL != 90*time.Minute {
+		t.Fatalf("env: %v %v", s, err)
+	}
+	for _, bad := range []string{"-1h", "1w", "-2d"} {
+		_ = os.WriteFile(file, []byte("lab_ttl = \""+bad+"\"\n"), 0o600)
+		if _, err := Load(Options{Config: file, StateDir: dir}, map[string]string{}); err == nil {
+			t.Errorf("lab_ttl %q: want an error", bad)
+		}
+	}
+}

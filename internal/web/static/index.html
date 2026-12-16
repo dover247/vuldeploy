@@ -209,9 +209,11 @@
       <tr><td><b>Contain</b></td><td>For a suspect account: disables it, signs it out everywhere, cancels its jobs and
         stops its labs, in one step.</td></tr>
       <tr><td>Bin icon</td><td>Deletes the user with their progress and notes, then removes their labs and range. An
-        admin's labs on the admin range are kept.</td></tr>
+        admin's labs on the admin range are kept. A deleted user's name can be used again once their range has no
+        labs left; the new account starts with an empty history.</td></tr>
     </table>
-    <p>The last enabled admin can't be demoted, disabled, contained or deleted.</p>
+    <p>The last enabled admin can't be demoted, disabled, contained or deleted. An update that is refused changes
+      nothing.</p>
 
     <h2>Responding to a suspect account</h2>
     <ol>
@@ -227,7 +229,8 @@
       <tr><td><b>All labs</b></td><td>Every range's labs and resource use, filtered by owner. You can act on any user's
         lab; this is recorded as a cross-user action.</td></tr>
       <tr><td><b>Audit log</b></td><td>Every login, denial and action. Filter by user, event (such as
-        <code>auth.login</code> or <code>lab.deploy</code>), IP, result and time. <b>Export</b> downloads the matching
+        <code>auth.login</code> or <code>lab.deploy</code>), IP, target, result and time. Command-line actions appear
+        too, with the user <code>cli:NAME</code>. <b>Export</b> downloads the matching
         events as JSON lines. The same events go to the container's output, one JSON line each, for your log system.
         Events are kept for <code>audit_retention</code> (365 days by default).</td></tr>
       <tr><td><b>System</b></td><td>Check for and apply Vulhub updates (running labs aren't changed; reset them to pick

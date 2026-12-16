@@ -617,9 +617,8 @@ redeploy changed ones with 'vuldeploy reset'.`,
 				if err := os.WriteFile(filepath.Join(a.s.StateDir, lab.LastUpdateFile), append(data, '\n'), 0o600); err != nil {
 					return err
 				}
-				if db, err := a.store(); err == nil {
-					db.Log(cliUser(), "", "update", fmt.Sprintf("%.8s -> %.8s", res.OldRev, res.NewRev), fmt.Sprintf("%d new", len(res.Added)))
-				}
+				a.event(web.Event{Name: "vulhub.update", Detail: map[string]any{"old_rev": res.OldRev, "new_rev": res.NewRev,
+					"commits": res.Commits, "added": len(res.Added)}})
 			}
 			if asJSON {
 				return printJSON(map[string]any{"result": res, "check": check})
@@ -695,6 +694,46 @@ func cliUser() string {
 	return "cli"
 }
 
+// event records a command line action as the web records its own: the same
+// event names, results and audit columns. The JSON event line goes to
+// standard error when that is not a terminal (a script, a log collector) or
+// with -v, and never with -q.
+func (a *app) event(e web.Event) {
+	db, err := a.store()
+	if err != nil {
+		return
+	}
+	e.Actor = cliUser()
+	var w io.Writer
+	if !a.quiet && (a.verbose || !isTerminal(os.Stderr)) {
+		w = os.Stderr
+	}
+	if err := web.EmitEvent(db, w, e); err != nil {
+		warn("audit log: %v", err)
+	}
+}
+
+// labEvent records an action on a lab; err nil means it worked.
+func (a *app) labEvent(name string, l *lab.Lab, err error, detail map[string]any) {
+	e := web.Event{Name: name, Target: l.Label(), Lab: l.Project, Network: l.Network, Owner: rangeOwnerName(l.Network),
+		Env: l.Path, Hidden: l.Hidden, Detail: detail}
+	if err != nil {
+		if e.Detail == nil {
+			e.Detail = map[string]any{}
+		}
+		e.Result, e.Detail["error"] = web.Failure, err.Error()
+	}
+	a.event(e)
+}
+
+// rangeOwnerName names whose range a network is, as the web does.
+func rangeOwnerName(network string) string {
+	if name, ok := strings.CutPrefix(network, lab.UserRange("").Network); ok {
+		return name
+	}
+	return "admin range"
+}
+
 // Range commands ---------------------------------------------------------------
 
 func (a *app) cmdInit() *cobra.Command {
@@ -742,44 +781,132 @@ func addDeployFlags(c *cobra.Command, d *deployFlags, parallel bool) {
 	c.MarkFlagsMutuallyExclusive("egress", "no-egress")
 }
 
-func (a *app) deployOptions(d *deployFlags) (lab.Options, error) {
-	o := lab.Options{Egress: a.s.Egress, Memory: a.s.Memory, Wait: d.wait}
-	if d.egress {
-		o.Egress = true
-	}
-	if d.noEgress {
-		o.Egress = false
+// request is what the deploy flags ask for.
+func (d *deployFlags) request() (web.DeployRequest, error) {
+	var req web.DeployRequest
+	if d.egress || d.noEgress {
+		req.Egress = &d.egress
 	}
 	if d.memory != "" {
 		if !config.ValidMemory(d.memory) {
-			return o, fmt.Errorf("invalid argument %q for --memory: use e.g. 512m or 2g", d.memory)
+			return req, fmt.Errorf("invalid argument %q for --memory: use e.g. 512m or 2g", d.memory)
 		}
-		o.Memory = d.memory
+		req.Memory = d.memory
 	}
+	return req, nil
+}
+
+// deployOptions returns the options to deploy with: as asked on the admin
+// range; held to the user's limits on a user's range (u from targetUser),
+// exactly as when they deploy on the web.
+func (a *app) deployOptions(req web.DeployRequest, u *store.User, wait bool) (lab.Options, error) {
+	as := u
+	if as == nil {
+		as = &store.User{Role: store.RoleAdmin}
+	}
+	o, err := web.DeployOptions(a.s, as, req)
+	if err != nil {
+		return o, err
+	}
+	o.Wait = wait
 	return o, nil
 }
 
-// owner returns the user ID for --user (0 for the admin range).
-func (a *app) owner() int64 {
+// targetUser returns the account whose range --user names, for commands
+// that deploy there (nil without --user). It must be an existing account
+// that is not an admin: its limits and lab lifetime apply.
+func (a *app) targetUser() (*store.User, error) {
 	if a.user == "" {
-		return 0
+		return nil, nil
 	}
 	db, err := a.store()
 	if err != nil {
-		return 0
+		return nil, err
 	}
 	u, err := db.UserByName(a.user)
-	if err != nil {
-		return 0
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, lab.Errorf("no user %q", a.user)
 	}
-	return u.ID
+	if err != nil {
+		return nil, err
+	}
+	if u.IsAdmin() {
+		return nil, lab.Errorf("%s is an admin and deploys on the admin range: leave out --user", u.Username)
+	}
+	return u, nil
 }
 
-// deployMany deploys environments in parallel and returns the failures.
-func (a *app) deployMany(ctx context.Context, envs []*catalog.Environment, o lab.Options, jobs int) int {
+// allowedFor refuses an environment needing weakened isolation on the
+// range of a user who may not deploy such environments.
+func (a *app) allowedFor(ctx context.Context, u *store.User, env *catalog.Environment) error {
+	if u == nil || web.QuotaFor(a.s, u).Risky {
+		return nil
+	}
+	warnings, err := a.e.Warnings(ctx, env)
+	if err != nil {
+		return err
+	}
+	if len(warnings) > 0 {
+		return lab.Errorf("[%d] is not allowed for users: %s", env.ID, strings.Join(warnings, "; "))
+	}
+	return nil
+}
+
+// recordDeploy notes a deployed lab: on a user's range, as theirs, with
+// their lab lifetime (lab_ttl), as on the web.
+func (a *app) recordDeploy(db *store.Store, u *store.User, project string, env *catalog.Environment, o lab.Options, warnings []string) {
+	meta := store.LabMeta{Project: project, EnvPath: env.Path, Egress: o.Egress, Risky: len(warnings) > 0}
+	var uid int64
+	var ttl time.Duration
+	if u != nil {
+		meta.OwnerName, uid, ttl = u.Username, u.ID, web.QuotaFor(a.s, u).TTL
+	}
+	if err := db.RecordDeploy(meta, uid, ttl); err != nil {
+		warn("%s: cannot record the lab: %v", project, err)
+	}
+}
+
+// rearm gives a started or reset lab that expires its owner's lifetime
+// from now, as the web does.
+func (a *app) rearm(l *lab.Lab) error {
+	db, err := a.store()
+	if err != nil {
+		return nil // no database: nothing expires
+	}
+	return web.RearmLab(db, a.s, l.Project, web.RangeOwner(db, l.Network))
+}
+
+// deployEvent records a deployment as the web does.
+func (a *app) deployEvent(r lab.Range, env *catalog.Environment, o lab.Options, warnings []string, err error) {
+	alias := o.Alias
+	if alias == "" {
+		alias = env.Alias
+	}
+	e := web.Event{Name: "lab.deploy", Target: fmt.Sprintf("[%d] %s", env.ID, env.Path), Lab: r.Project(alias),
+		Network: r.Network, Env: env.Path, Owner: rangeOwnerName(r.Network),
+		Detail: map[string]any{"egress": o.Egress, "memory": o.Memory, "hidden": o.Hidden}}
+	if len(warnings) > 0 {
+		e.Detail["risky"] = warnings
+	}
+	if o.Hidden {
+		e.Name, e.Target, e.Hidden = "lab.deploy_hidden", alias, true
+	}
+	if err != nil {
+		e.Result, e.Detail["error"] = web.Failure, err.Error()
+	}
+	a.event(e)
+}
+
+// deployMany deploys environments in parallel and returns the failures. u
+// is the user whose range it is (nil: the admin range).
+func (a *app) deployMany(ctx context.Context, envs []*catalog.Environment, o lab.Options, jobs int, u *store.User) int {
 	r := a.rng()
 	for _, env := range envs {
 		if err := a.e.CheckDeployable(ctx, r, env); err != nil {
+			errorf("%v", err)
+			return len(envs)
+		}
+		if err := a.allowedFor(ctx, u, env); err != nil {
 			errorf("%v", err)
 			return len(envs)
 		}
@@ -796,7 +923,6 @@ func (a *app) deployMany(ctx context.Context, envs []*catalog.Environment, o lab
 		jobs = 1
 	}
 	db, _ := a.store()
-	owner := a.owner()
 	var mu sync.Mutex
 	failed := 0
 	sem := make(chan struct{}, jobs)
@@ -815,17 +941,21 @@ func (a *app) deployMany(ctx context.Context, envs []*catalog.Environment, o lab
 			warnings, err := a.e.Deploy(ctx, r, env, o, out)
 			mu.Lock()
 			defer mu.Unlock()
+			a.deployEvent(r, env, o, warnings, err)
 			if err != nil {
 				failed++
 				errorf("[%d] %s: %v", env.ID, env.Path, err)
+				// What did start stays for its logs; record it so it still expires.
+				if cs, _ := docker.Containers(context.WithoutCancel(ctx), compose.LabelProject+"="+r.Project(env.Alias)); len(cs) > 0 && db != nil {
+					a.recordDeploy(db, u, r.Project(env.Alias), env, o, warnings)
+				}
 				return
 			}
 			for _, w := range warnings {
 				warn("%s: %s", env.Path, w)
 			}
 			if db != nil {
-				_ = db.RecordLab(r.Project(env.Alias), owner, env.Path, 0)
-				db.Log(cliUser(), "", "deploy", fmt.Sprintf("[%d] %s", env.ID, env.Path), r.Network)
+				a.recordDeploy(db, u, r.Project(env.Alias), env, o, warnings)
 			}
 			a.info("deployed [%d] %s (alias %s)", env.ID, env.Path, env.Alias)
 		}(env)
@@ -853,7 +983,15 @@ func (a *app) cmdUp() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			o, err := a.deployOptions(&d)
+			u, err := a.targetUser()
+			if err != nil {
+				return err
+			}
+			req, err := d.request()
+			if err != nil {
+				return err
+			}
+			o, err := a.deployOptions(req, u, d.wait)
 			if err != nil {
 				return err
 			}
@@ -862,7 +1000,7 @@ func (a *app) cmdUp() *cobra.Command {
 					return err
 				}
 			}
-			if a.deployMany(cmd.Context(), envs, o, d.jobs) > 0 {
+			if a.deployMany(cmd.Context(), envs, o, d.jobs, u) > 0 {
 				return exitError(ExitError)
 			}
 			return nil
@@ -924,14 +1062,15 @@ func (a *app) cmdDown() *cobra.Command {
 				out = a.progress()
 			}
 			for _, l := range targets {
-				if err := a.e.Remove(ctx, l.Project, !keep, out); err != nil {
+				err := a.e.Remove(ctx, l.Project, !keep, out)
+				a.labEvent("lab.remove", l, err, nil)
+				if err != nil {
 					errorf("%s: %v", l.Label(), err)
 					status = ExitError
 					continue
 				}
 				if db != nil {
 					_ = db.ForgetLab(l.Project)
-					db.Log(cliUser(), "", "down", l.Label(), l.Network)
 				}
 				a.info("removed %s", l.Label())
 			}
@@ -960,7 +1099,12 @@ func (a *app) cmdLifecycle(action string) *cobra.Command {
 			}
 			status := 0
 			for _, l := range targets {
-				if err := a.e.Lifecycle(cmd.Context(), l.Project, action, nil); err != nil {
+				err := a.e.Lifecycle(cmd.Context(), l.Project, action, nil)
+				if err == nil && action == "start" {
+					err = a.rearm(l)
+				}
+				a.labEvent("lab."+action, l, err, nil)
+				if err != nil {
 					errorf("%s: %v", l.Label(), err)
 					status = ExitError
 					continue
@@ -995,8 +1139,20 @@ func (a *app) cmdReset() *cobra.Command {
 					return err
 				}
 			}
-			if d.memory != "" && !config.ValidMemory(d.memory) {
-				return fmt.Errorf("invalid argument %q for --memory", d.memory)
+			req, err := d.request()
+			if err != nil {
+				return err
+			}
+			// On a user's range, their limits apply whatever the flags say.
+			var limits *lab.Options
+			if db, err := a.store(); err == nil {
+				if owner := web.RangeOwner(db, a.rng().Network); owner != nil {
+					o, err := web.DeployOptions(a.s, owner, req)
+					if err != nil {
+						return err
+					}
+					limits = &o
+				}
 			}
 			status := 0
 			var out io.Writer
@@ -1005,17 +1161,22 @@ func (a *app) cmdReset() *cobra.Command {
 			}
 			for _, l := range targets {
 				err := a.e.Reset(ctx, a.rng(), l, func(o *lab.Options) {
-					if d.egress {
-						o.Egress = true
+					if req.Egress != nil {
+						o.Egress = *req.Egress
 					}
-					if d.noEgress {
-						o.Egress = false
+					if req.Memory != "" {
+						o.Memory = req.Memory
 					}
-					if d.memory != "" {
-						o.Memory = d.memory
+					if limits != nil {
+						o.Egress, o.Memory, o.ForceMemory = limits.Egress, limits.Memory, limits.ForceMemory
+						o.PidsLimit, o.CPUs = limits.PidsLimit, limits.CPUs
 					}
 					o.Wait = d.wait
 				}, out)
+				if err == nil {
+					err = a.rearm(l)
+				}
+				a.labEvent("lab.reset", l, err, nil)
 				if err != nil {
 					errorf("%s: %v", l.Label(), err)
 					status = ExitError
@@ -1146,6 +1307,8 @@ func (a *app) cmdDestroy() *cobra.Command {
 			db, _ := a.store()
 			for _, l := range labs {
 				if err := a.e.Remove(ctx, l.Project, true, nil); err != nil {
+					a.event(web.Event{Name: "range.destroy", Result: web.Failure, Target: r.Network, Network: r.Network,
+						Detail: map[string]any{"error": err.Error()}})
 					return fmt.Errorf("%s: %w", l.Label(), err)
 				}
 				if db != nil {
@@ -1163,9 +1326,7 @@ func (a *app) cmdDestroy() *cobra.Command {
 				}
 				a.info("removed range network %s", r.Network)
 			}
-			if db != nil {
-				db.Log(cliUser(), "", "destroy", r.Network, fmt.Sprintf("%d lab(s)", len(labs)))
-			}
+			a.event(web.Event{Name: "range.destroy", Target: r.Network, Network: r.Network, Detail: map[string]any{"labs": len(labs)}})
 			return nil
 		},
 	}
@@ -1250,27 +1411,41 @@ example range file (TOML):
 				if err := confirm(fmt.Sprintf("Remove %d lab(s) not listed in %s?", len(extra), args[0]), yes); err != nil {
 					return err
 				}
+				db, _ := a.store()
 				for _, l := range extra {
-					if err := a.e.Remove(ctx, l.Project, true, nil); err != nil {
+					err := a.e.Remove(ctx, l.Project, true, nil)
+					a.labEvent("lab.remove", l, err, map[string]any{"by": "apply"})
+					if err != nil {
 						errorf("%s: %v", l.Label(), err)
 						status = ExitError
 						continue
+					}
+					if db != nil {
+						_ = db.ForgetLab(l.Project)
 					}
 					a.info("removed %s", l.Label())
 				}
 			}
 			if len(envs) > 0 {
-				o, err := a.deployOptions(&d)
+				u, err := a.targetUser()
 				if err != nil {
 					return err
 				}
-				if spec.Egress != nil && !d.egress && !d.noEgress {
-					o.Egress = *spec.Egress
+				req, err := d.request()
+				if err != nil {
+					return err
 				}
-				if spec.Memory != "" && d.memory == "" {
-					o.Memory = spec.Memory
+				if spec.Egress != nil && req.Egress == nil {
+					req.Egress = spec.Egress
 				}
-				if a.deployMany(ctx, envs, o, d.jobs) > 0 {
+				if spec.Memory != "" && req.Memory == "" {
+					req.Memory = spec.Memory
+				}
+				o, err := a.deployOptions(req, u, d.wait)
+				if err != nil {
+					return err
+				}
+				if a.deployMany(ctx, envs, o, d.jobs, u) > 0 {
 					status = ExitError
 				}
 			}
@@ -1312,6 +1487,10 @@ examples:
 			if err != nil {
 				return err
 			}
+			u, err := a.targetUser()
+			if err != nil {
+				return err
+			}
 			r := a.rng()
 			current, err := a.e.Labs(ctx, r.Network)
 			if err != nil {
@@ -1334,7 +1513,11 @@ examples:
 			if _, err := a.e.EnsureNetwork(ctx, r, true, a.progress()); err != nil {
 				return err
 			}
-			o, err := a.deployOptions(&d)
+			req, err := d.request()
+			if err != nil {
+				return err
+			}
+			o, err := a.deployOptions(req, u, d.wait)
 			if err != nil {
 				return err
 			}
@@ -1350,10 +1533,14 @@ examples:
 					alias = lab.HiddenPrefix + randomHex(2)
 				}
 				taken[alias] = true
+				if a.allowedFor(ctx, u, env) != nil {
+					continue // needs weakened isolation, which the user may not have
+				}
 				a.info("deploying hidden lab %s", alias)
 				lo := o
 				lo.Alias, lo.Hidden = alias, true
 				warnings, err := a.e.Deploy(ctx, r, env, lo, nil)
+				a.deployEvent(r, env, lo, warnings, err)
 				if err != nil {
 					failures++
 					a.info("  it failed to start; removing it and trying another")
@@ -1364,7 +1551,7 @@ examples:
 					warn("%s runs with weakened isolation (privileged, extra capabilities or the Docker socket)", alias)
 				}
 				if db != nil {
-					_ = db.RecordLab(r.Project(alias), a.owner(), env.Path, 0)
+					a.recordDeploy(db, u, r.Project(alias), env, lo, warnings)
 				}
 				aliases = append(aliases, alias)
 			}
@@ -1427,6 +1614,8 @@ func (a *app) cmdReveal() *cobra.Command {
 			var items []item
 			for _, l := range found {
 				items = append(items, item{l.Alias, l.Path, l.Env})
+				a.event(web.Event{Name: "lab.reveal", Target: l.Alias, Lab: l.Project, Network: l.Network,
+					Owner: rangeOwnerName(l.Network), Env: l.Path, Detail: map[string]any{"env": l.Path}})
 			}
 			if asJSON {
 				return printJSON(items)
@@ -1846,11 +2035,17 @@ func (a *app) cmdUser() *cobra.Command {
 			if admin {
 				role = store.RoleAdmin
 			}
-			u, err := db.CreateUser(args[0], pass, role, false)
+			err = web.LeftoverRange(cmd.Context(), a.e, args[0])
+			var u *store.User
+			if err == nil {
+				u, err = db.CreateUser(args[0], pass, role, false)
+			}
 			if err != nil {
+				a.event(web.Event{Name: "user.create", Result: web.Failure, Reason: "invalid", Target: args[0],
+					Detail: map[string]any{"error": err.Error()}})
 				return err
 			}
-			db.Log(cliUser(), "", "user-add", u.Username, role)
+			a.event(web.Event{Name: "user.create", Target: u.Username, Owner: u.Username, Detail: map[string]any{"role": u.Role}})
 			a.info("created %s %q", role, u.Username)
 			return nil
 		},
@@ -1926,9 +2121,11 @@ func (a *app) cmdUser() *cobra.Command {
 				return err
 			}
 			if err := db.SetPassword(u.ID, pass); err != nil {
+				a.event(web.Event{Name: "user.password_reset", Result: web.Failure, Reason: "invalid", Target: u.Username, Owner: u.Username})
 				return err
 			}
-			db.Log(cliUser(), "", "user-password", u.Username, "")
+			a.event(web.Event{Name: "user.password_reset", Target: u.Username, Owner: u.Username,
+				Detail: map[string]any{"sessions_revoked": true}})
 			a.info("password changed for %q; their sessions ended", u.Username)
 			return nil
 		},
@@ -1978,15 +2175,24 @@ func (a *app) cmdUser() *cobra.Command {
 					up.Memory = &memory
 				}
 			}
-			if u.IsAdmin() && ((up.Role != nil && *up.Role != store.RoleAdmin) || disable) {
-				if n, _ := db.AdminCount(); n <= 1 {
-					return lab.Errorf("%s is the last admin", u.Username)
+			// All of it or nothing, and never the last enabled admin.
+			ch, err := db.ChangeUser(u.ID, up)
+			if errors.Is(err, store.ErrLastAdmin) {
+				name := "user.role_change"
+				if disable {
+					name = "user.disable"
 				}
+				a.event(web.LastAdminEvent(name, u.Username))
+				return lab.Errorf("%s is the last admin", u.Username)
 			}
-			if err := db.UpdateUser(u.ID, up); err != nil {
+			if err != nil {
+				a.event(web.Event{Name: "user.update", Result: web.Failure, Reason: "invalid", Target: u.Username, Owner: u.Username,
+					Detail: map[string]any{"error": err.Error()}})
 				return err
 			}
-			db.Log(cliUser(), "", "user-update", u.Username, strings.Join(os.Args[3:], " "))
+			for _, e := range web.UserChangeEvents(ch) {
+				a.event(e)
+			}
 			a.info("updated %q", u.Username)
 			return nil
 		},
@@ -2013,11 +2219,6 @@ func (a *app) cmdUser() *cobra.Command {
 			if err != nil {
 				return lab.Errorf("no user %q", args[0])
 			}
-			if u.IsAdmin() {
-				if n, _ := db.AdminCount(); n <= 1 {
-					return lab.Errorf("%s is the last admin", u.Username)
-				}
-			}
 			r := lab.UserRange(u.Username)
 			labs, err := a.e.Labs(ctx, r.Network)
 			if err != nil {
@@ -2027,9 +2228,18 @@ func (a *app) cmdUser() *cobra.Command {
 				return err
 			}
 			if err := db.DeleteUser(u.ID); err != nil {
+				if errors.Is(err, store.ErrLastAdmin) {
+					a.event(web.LastAdminEvent("user.delete", u.Username))
+					return lab.Errorf("%s is the last admin", u.Username)
+				}
 				return err
 			}
-			db.Log(cliUser(), "", "user-delete", u.Username, "")
+			removing := len(labs)
+			if keepLabs || u.IsAdmin() {
+				removing = 0
+			}
+			a.event(web.Event{Name: "user.delete", Target: u.Username, Owner: u.Username, Network: r.Network,
+				Detail: map[string]any{"labs_removed": removing}})
 			a.info("deleted %q", u.Username)
 			if keepLabs || u.IsAdmin() {
 				return nil
@@ -2057,17 +2267,48 @@ func (a *app) cmdUser() *cobra.Command {
 }
 
 func (a *app) cmdAudit() *cobra.Command {
-	var user, action string
-	var limit int
-	var asJSON bool
+	var q store.AuditQuery
+	var since, until string
+	var asJSON, jsonl bool
 	c := &cobra.Command{
-		Use: "audit", Short: "Show the audit log", Args: cobra.NoArgs,
+		Use: "audit", Short: "Show or export the audit log", Args: cobra.NoArgs,
+		Long: `Show the newest audit events (web and command line), oldest first, with the
+filters of the web Audit page. --jsonl exports every matching event instead,
+oldest first, one JSON object per line (as the page's Export does).
+
+Event names are exact, e.g. auth.login, lab.deploy, user.role_change; see
+docs/monitoring.md. Times are Unix seconds, RFC 3339 (2026-12-01T00:00:00Z)
+or an age such as 24h or 7d (that long ago).
+
+examples:
+  vuldeploy audit --action auth.login --result failure
+  vuldeploy audit --for alice --since 7d
+  vuldeploy audit --since 2026-12-01T00:00:00Z --jsonl > audit.jsonl`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if asJSON && jsonl {
+				return fmt.Errorf("invalid argument: give --json or --jsonl, not both")
+			}
+			var err error
+			if q.Since, err = auditTime(since); err != nil {
+				return fmt.Errorf("invalid argument %q for --since: %v", since, err)
+			}
+			if q.Until, err = auditTime(until); err != nil {
+				return fmt.Errorf("invalid argument %q for --until: %v", until, err)
+			}
+			switch q.Result {
+			case "", web.Success, web.Failure, web.Denied:
+			default:
+				return fmt.Errorf("invalid argument %q for --result: success, failure or denied", q.Result)
+			}
 			db, err := a.store()
 			if err != nil {
 				return err
 			}
-			events, err := db.Audit(store.AuditQuery{User: user, Action: action, Limit: limit})
+			if jsonl {
+				enc := json.NewEncoder(os.Stdout)
+				return db.EachEvent(q, func(e store.Event) error { return enc.Encode(e) })
+			}
+			events, err := db.Audit(q)
 			if err != nil {
 				return err
 			}
@@ -2078,17 +2319,41 @@ func (a *app) cmdAudit() *cobra.Command {
 			for i := len(events) - 1; i >= 0; i-- {
 				e := events[i]
 				rows = append(rows, []string{time.Unix(e.Time, 0).Format("2006-01-02 15:04:05"), e.User,
-					orDash(e.IP), e.Action, orDash(e.Target), e.Detail})
+					orDash(e.IP), e.Action, orDash(e.Result), orDash(e.Target), e.Detail})
 			}
 			if len(rows) > 0 {
-				table([]string{"TIME", "USER", "IP", "ACTION", "TARGET", "DETAIL"}, rows)
+				table([]string{"TIME", "USER", "IP", "ACTION", "RESULT", "TARGET", "DETAIL"}, rows)
 			}
 			return nil
 		},
 	}
-	c.Flags().StringVar(&user, "for", "", "only events by this user")
-	c.Flags().StringVar(&action, "action", "", "only this action (deploy, login, ...)")
-	c.Flags().IntVarP(&limit, "limit", "n", 50, "number of events")
-	c.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+	f := c.Flags()
+	f.StringVar(&q.User, "for", "", "only events by this user (as logged: a username, cli:NAME, system ...)")
+	f.StringVar(&q.Action, "action", "", "only this event, e.g. auth.login or lab.deploy (exact name)")
+	f.StringVar(&q.IP, "ip", "", "only events from this client address")
+	f.StringVar(&q.Result, "result", "", "only success, failure or denied")
+	f.StringVar(&q.Target, "target", "", "only events whose target contains this text")
+	f.StringVar(&since, "since", "", "only events at or after this time")
+	f.StringVar(&until, "until", "", "only events at or before this time")
+	f.IntVarP(&q.Limit, "limit", "n", 50, "number of events (at most 500; not with --jsonl)")
+	f.BoolVar(&asJSON, "json", false, "print the events as a JSON array")
+	f.BoolVar(&jsonl, "jsonl", false, "export every matching event as JSON lines, oldest first")
+	_ = c.RegisterFlagCompletionFunc("result", cobra.FixedCompletions([]string{web.Success, web.Failure, web.Denied}, cobra.ShellCompDirectiveNoFileComp))
 	return c
+}
+
+// auditTime reads a time as the web's audit filters do (Unix seconds or RFC
+// 3339), or an age such as 24h or 7d meaning that long ago. "" is 0 (any).
+func auditTime(v string) (int64, error) {
+	if v == "" {
+		return 0, nil
+	}
+	if _, err := strconv.ParseInt(v, 10, 64); err != nil && !strings.Contains(v, "T") {
+		d, err := config.ParseDays(v)
+		if err != nil {
+			return 0, fmt.Errorf("use Unix seconds, RFC 3339 or an age such as 24h or 7d")
+		}
+		return time.Now().Add(-d).Unix(), nil
+	}
+	return web.ParseTime(v)
 }
