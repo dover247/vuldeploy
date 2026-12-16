@@ -72,6 +72,8 @@ type Server struct {
 
 	mu         sync.Mutex
 	lastEvent  map[string]time.Time // rate limit of noisy events
+	samples    map[string]*sampled  // audit rows left out of noisy events
+	limiter    *limiter             // API rate limit
 	setupUntil time.Time            // the first admin can be created until then
 	setupMu    sync.Mutex           // serializes creating the first admin
 	lock       *lockout
@@ -86,7 +88,7 @@ type Server struct {
 // New builds a server.
 func New(s *config.Settings, e *lab.Engine, db *store.Store) *Server {
 	srv := &Server{S: s, E: e, DB: db, Jobs: jobs.NewRunner(s.Jobs),
-		lastEvent: map[string]time.Time{}, lock: &lockout{m: map[string]*counter{}},
+		lastEvent: map[string]time.Time{}, samples: map[string]*sampled{}, lock: newLockout(), limiter: newLimiter(),
 		bcrypt: make(chan struct{}, max(1, runtime.NumCPU())),
 	}
 	srv.redactRe, srv.redactTo = redactor(s)
@@ -101,13 +103,13 @@ func New(s *config.Settings, e *lab.Engine, db *store.Store) *Server {
 
 // Handler returns the HTTP handler.
 func (s *Server) Handler() http.Handler {
-	hsts := strings.HasPrefix(strings.ToLower(s.S.PublicURL), "https://")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setHeaders(w)
-		if hsts {
+		r = s.withRequestInfo(r, w)
+		if s.secure(r) {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		}
-		s.mux.ServeHTTP(w, withRequestInfo(r, w))
+		s.mux.ServeHTTP(w, r)
 	})
 }
 
@@ -125,6 +127,7 @@ func (s *Server) Run(ctx context.Context, listen string) error {
 		"user_max_labs": s.S.UserMaxLabs, "user_memory": s.S.UserMemory, "lab_ttl": s.S.LabTTL.String(),
 		"egress": s.S.Egress, "user_risky_envs": s.S.UserRiskyEnvs, "session_idle": s.S.SessionIdle.String(),
 		"audit_retention": s.S.AuditRetention.String(), "setup_open": s.SetupOpen(),
+		"trusted_proxies": s.S.Values()["trusted_proxies"],
 	}})
 	go s.background(ctx)
 	go func() {
@@ -251,14 +254,6 @@ func readJSON(r *http.Request, v any) error {
 
 // Request checks ----------------------------------------------------------
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
 func (s *Server) csrfRejected(r *http.Request, reason string) {
 	if !s.rateLimited("csrf:"+clientIP(r)+":"+reason, 10*time.Second) {
 		s.event(r, Event{Name: "http.csrf_rejected", Result: Denied, Reason: reason, Status: http.StatusForbidden,
@@ -311,6 +306,9 @@ func (s *Server) auth(h handler) http.HandlerFunc {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !s.sameOrigin(r) {
 			writeErr(w, http.StatusForbidden, "cross-origin request")
+			return
+		}
+		if !s.rateLimit(w, r, u) {
 			return
 		}
 		h(w, r, u)

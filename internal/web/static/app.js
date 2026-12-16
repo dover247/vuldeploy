@@ -1128,7 +1128,7 @@ async function viewAccount() {
   if (stale("account")) return;
   const me = state.me, q = me.quota;
   const cur = h("input", { type: "password", autocomplete: "current-password", required: true });
-  const pw1 = h("input", { type: "password", autocomplete: "new-password", minlength: 8, required: true });
+  const pw1 = h("input", { type: "password", autocomplete: "new-password", minlength: 12, maxlength: 72, required: true });
   const pw2 = h("input", { type: "password", autocomplete: "new-password", required: true });
   const change = async ev => {
     ev.preventDefault();
@@ -1151,7 +1151,7 @@ async function viewAccount() {
       h("form", { class: "card", onsubmit: change }, h("h3", {}, icon("key"), "Change password"),
         h("div", { class: "stack" },
           h("label", { class: "field" }, h("span", {}, "Current password"), cur),
-          h("label", { class: "field" }, h("span", {}, "New password ", h("span", { class: "hint" }, "(8+ characters)")), pw1),
+          h("label", { class: "field" }, h("span", {}, "New password ", h("span", { class: "hint" }, "(12+ characters)")), pw1),
           h("label", { class: "field" }, h("span", {}, "Repeat new password"), pw2)),
         h("div", { class: "actions" }, h("button", { class: "btn primary", type: "submit" }, "Change password")))),
     section("Sessions", table(["Started", "Last seen", "IP", "Browser", ""], sessions.map(s => h("tr", {},
@@ -1165,15 +1165,15 @@ async function viewAccount() {
 // Admin: users ----------------------------------------------------------------------
 
 function genPassword() {
-  const a = new Uint8Array(12); crypto.getRandomValues(a);
-  return btoa(String.fromCharCode(...a)).replace(/[+/=]/g, "").slice(0, 14);
+  const a = new Uint8Array(18); crypto.getRandomValues(a);
+  return btoa(String.fromCharCode(...a)).replace(/[+/=]/g, "").slice(0, 16);
 }
 
 async function viewUsers() {
   const users = await api("/api/admin/users");
   if (stale("users")) return;
   const name = h("input", { placeholder: "e.g. alice", autocomplete: "off", pattern: "[a-z0-9][a-z0-9-]{0,19}", required: true, spellcheck: "false" });
-  const pass = h("input", { type: "password", placeholder: "8+ characters", autocomplete: "new-password", required: true, minlength: 8 });
+  const pass = h("input", { type: "password", placeholder: "12+ characters", autocomplete: "new-password", required: true, minlength: 12, maxlength: 72 });
   const role = h("select", {}, h("option", { value: "user" }, "User"), h("option", { value: "admin" }, "Admin"));
   const gen = btn("Generate", () => { pass.value = genPassword(); pass.type = "text"; }, { cls: "sm", ic: "sparkles" });
   const create = async ev => {
@@ -1199,7 +1199,7 @@ async function viewUsers() {
       h("td", { class: "actions" },
         u.role === "admin" ? null : btn("Quota", () => editQuota(u, patch), { cls: "ghost sm", ic: "layers" }),
         btn("Password", async () => {
-          const input = h("input", { type: "text", value: genPassword(), minlength: 8 });
+          const input = h("input", { type: "text", value: genPassword(), minlength: 12, maxlength: 72 });
           const p = await ask({ title: `New password for ${u.username}`, text: "Their sessions end. A random password is suggested; change it if you like.", input, ok: "Set password", ic: "key" });
           if (p && await attempt(() => api(`/api/admin/users/${u.id}/password`, { method: "POST", body: { password: p } }))) { toast("Password set", "ok"); copy(`${u.username} / ${p}`, "Copied the login"); }
         }, { cls: "ghost sm", ic: "key" }),

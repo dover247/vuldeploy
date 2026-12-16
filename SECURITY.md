@@ -67,8 +67,11 @@ The full model, a hardening checklist and incident response steps are in
   such environments unless `user_risky_envs` is on.
 - **Privileged labs can escape.** An environment that runs privileged can
   take over the host, whatever its network.
-- **Accounts.** Passwords are bcrypt hashes. Logins lock after repeated
-  failures, per address and per username. Sessions end after
+- **Accounts.** Passwords are bcrypt hashes; new ones must be at least 12
+  characters and not a common password. Logins lock after repeated
+  failures, per address and per username and address; a username attacked
+  from many addresses is slowed down rather than locked. API requests are
+  rate limited per user. Sessions end after
   `session_idle` without use (12 hours by default) and after 7 days at most.
   Admins can contain an account in one step: disable it, end its sessions,
   cancel its jobs and stop its labs.
@@ -79,7 +82,8 @@ The full model, a hardening checklist and incident response steps are in
   can create the admin, for 15 minutes after vuldeploy starts. Create it
   right after installing, or publish the port on `127.0.0.1` until then.
 - **Plain HTTP.** vuldeploy does not terminate TLS. Use an SSH tunnel or an
-  HTTPS reverse proxy, and set `public_url` to the HTTPS address.
+  HTTPS reverse proxy, set `public_url` to the HTTPS address, and list the
+  proxy in `trusted_proxies`.
 - **Audit trail.** Every login, denial and action in the web app is a JSON
   line on the container's output and a row in the audit log. See
   [docs/monitoring.md](docs/monitoring.md).

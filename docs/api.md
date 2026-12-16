@@ -19,9 +19,12 @@ Every `/api/` endpoint needs a logged-in user. There are two ways:
   ```
 
   Each request checks the password, so failures count towards the same
-  lockout as the login form (see [Lockout](#lockout)). A successful Basic
+  lockout as the login form (see [Lockout](#lockout)). Only failed checks
+  count: many correct requests at once are fine (a request may wait while
+  others for the same account are being checked). A successful Basic
   login is recorded as an `auth.login` event at most once every 10 minutes
-  per user and address.
+  per user and address. Each request costs a bcrypt check, so scripts that
+  make many calls should log in with the form and reuse the cookie.
 
 Without valid credentials the API answers `401` with
 `{"error": "log in first"}`.
@@ -41,24 +44,56 @@ vuldeploy refuses requests that a browser sends on behalf of another site:
   request with neither header (a script such as `curl`) is accepted.
 
 The session cookie is `HttpOnly` and `SameSite=Strict`, and `Secure` when
-the request came over TLS or `public_url` starts with `https://`.
+the request came over HTTPS: over TLS, through a trusted proxy (see
+`trusted_proxies`) that sends `X-Forwarded-Proto: https`, or when
+`public_url` starts with `https://`. Such responses also carry
+`Strict-Transport-Security`.
 
 Refused requests are recorded as `http.csrf_rejected` events.
 
 ## Lockout
 
-Failed passwords (login form, Basic authentication and password changes)
-are counted per client address and per username:
+Failed passwords (login form and Basic authentication) are counted per
+client address, per username and address, and per username:
 
-| Scope | Limit | Lock time |
+| Scope (`detail.scope`) | Limit | Effect |
 |---|---|---|
-| Client address | 10 failures within 5 minutes | 5 minutes |
-| Username | 5 failures within 15 minutes | 15 minutes |
+| `ip`: client address | 10 failures within 5 minutes | Locked for 5 minutes |
+| `user_ip`: username from one address | 5 failures within 15 minutes | Locked for 15 minutes, from that address only |
+| `user`: username from any address | 20 failures within 15 minutes | Never locked: each further attempt waits 1 s, doubling up to 15 s |
 
-Every failed attempt also waits one second before answering. vuldeploy uses
-the TCP peer address as the client address and does not read
-`X-Forwarded-For`; behind a reverse proxy all clients share the proxy's
-address (see [security.md](security.md#reverse-proxy-and-tls)).
+Someone guessing an account's password therefore locks only themselves out
+of it; the owner can still log in from their own address. Wrong current
+passwords on `POST /api/account/password` lock the account's password
+changes (and the address) after 5 failures within 15 minutes.
+
+Every failed attempt also waits one second before answering. The client
+address is the TCP peer, or, when the peer is listed in `trusted_proxies`,
+the address the proxy forwards (see
+[security.md](security.md#reverse-proxy-and-tls)).
+
+## Password rules
+
+New and changed passwords (setup, `POST /api/admin/users`, password
+changes and resets, and the CLI) must be 12 to 72 bytes, must not be a
+common password from a built-in list, a single repeated character, or
+contain the username. Otherwise the API answers `422` with the reason.
+Passwords set under older rules keep working until they are changed.
+
+## Rate limit
+
+Logged-in API requests are limited per user with token buckets kept in
+memory:
+
+| Requests | Users | Admins |
+|---|---|---|
+| All API requests | 10 a second, bursts of 60 | 20 a second, bursts of 120 |
+| Endpoints that run Docker: `GET /api/overview`, `/api/envs/{id}`, `/api/envs/{id}/readme`, `/api/labs`, `/api/labs/{project}/logs`, `/api/labs/{project}/reveal`, `/api/hosts`, `/api/resources`, `/api/admin/users`; `POST /api/actions/{action}`, `/api/labs/{project}/extend`, `/api/admin/users/{id}/contain` | 1 a second, bursts of 15 | 5 a second, bursts of 50 |
+
+Past the limit the API answers `429` with a `Retry-After` header (seconds)
+and `{"error": "too many requests; try again in N s"}`, and records a
+`ratelimit.hit` event (reason `rate_limit`) at most once a minute per user
+and bucket.
 
 ## Requests
 
@@ -91,7 +126,7 @@ Errors are JSON objects with one field:
 | `403` | Cross-origin request, admin-only endpoint, or not allowed (such as a user removing a lab's expiry). |
 | `404` | No such endpoint, environment, lab, user or job. A lab or job that belongs to someone else also answers `404`. Non-admins calling admin-only actions get `404` too. |
 | `422` | Invalid input or a limit was reached. The message says why. |
-| `429` | Too many queued jobs for this user, or too many wrong current passwords. |
+| `429` | Rate limit (with `Retry-After`), too many queued jobs for this user, or too many wrong current passwords. |
 | `500` | Internal error. Users get `internal error (request <id>)`; details go to the server's events. |
 | `502` | Docker or git failed. Admins see the message; users get a request ID. |
 | `503` | The job queue is full (1,000 queued jobs). |
@@ -124,7 +159,7 @@ once across all users.
 | `GET /api/me` | The current user, their range and their effective quota (`max_labs`, `memory`, `ttl`, `risky`). |
 | `GET /api/overview` | Dashboard data: version, range and network, lab counts, catalog size, solved count, Vulhub revision and last update, host memory, active jobs. |
 | `GET /api/account/sessions` | The current user's sessions. `current` marks this one. |
-| `POST /api/account/password` | Change the password. Body: `{"current": "...", "new": "..."}`. Ends every session, including this one. |
+| `POST /api/account/password` | Change the password. Body: `{"current": "...", "new": "..."}`. Ends every other session; this one continues under a new session cookie. See [password rules](#password-rules). |
 | `POST /api/account/logout-others` | End every session except this one. |
 | `GET /api/history?before=ID` | The user's own audit events, 100 per page, newest first. Pass the last `id` as `before` for the next page. |
 

@@ -11,7 +11,7 @@ import (
 
 func TestAuthReasons(t *testing.T) {
 	s := open(t)
-	u, _ := s.CreateUser("bob", "longenough", RoleUser, false)
+	u, _ := s.CreateUser("bob", "long-enough-pw", RoleUser, false)
 	reason := func(name, pass string) string {
 		_, err := s.Authenticate(name, pass)
 		var ae *AuthError
@@ -23,7 +23,7 @@ func TestAuthReasons(t *testing.T) {
 		}
 		return ae.Reason
 	}
-	if r := reason("nobody", "longenough"); r != ReasonUnknownUser {
+	if r := reason("nobody", "long-enough-pw"); r != ReasonUnknownUser {
 		t.Errorf("unknown user: %s", r)
 	}
 	if r := reason("bob", "wrong-password"); r != ReasonBadPassword {
@@ -31,7 +31,7 @@ func TestAuthReasons(t *testing.T) {
 	}
 	d := true
 	_ = s.UpdateUser(u.ID, UserUpdate{Disabled: &d})
-	if r := reason("bob", "longenough"); r != ReasonDisabled {
+	if r := reason("bob", "long-enough-pw"); r != ReasonDisabled {
 		t.Errorf("disabled: %s", r)
 	}
 }
@@ -45,7 +45,7 @@ func errString(err error) string {
 
 func TestIdleSession(t *testing.T) {
 	s := open(t)
-	u, _ := s.CreateUser("bob", "longenough", RoleUser, false)
+	u, _ := s.CreateUser("bob", "long-enough-pw", RoleUser, false)
 	token, _ := s.CreateSession(u.ID, "1.2.3.4", "test")
 	if _, x, err := s.Session(token, time.Hour); err != nil || len(x.ID) != 12 || x.IP != "1.2.3.4" {
 		t.Fatalf("fresh session: %v %+v", err, x)
@@ -148,7 +148,7 @@ func TestMigrateOldDatabase(t *testing.T) {
 	if err := s.DeleteUser(1); err != nil {
 		t.Fatal(err)
 	}
-	u, _ := s.CreateUser("new", "longenough", RoleUser, false)
+	u, _ := s.CreateUser("new", "long-enough-pw", RoleUser, false)
 	if u.ID <= 1 {
 		t.Errorf("reused ID %d", u.ID)
 	}

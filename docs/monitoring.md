@@ -40,7 +40,8 @@ Fields that would be empty are left out.
 | `actor_raw` | With `<invalid>`: what was typed, quoted and cut to 64 bytes. |
 | `role` | The actor's role. |
 | `reason` | Why it failed or was denied, such as `bad_password` or `not_owner`. |
-| `ip` | Client address (the TCP peer; behind a proxy, the proxy). |
+| `ip` | Client address: the TCP peer, or behind a proxy listed in `trusted_proxies`, the address it forwards in `X-Forwarded-For` or `X-Real-IP`. |
+| `peer_ip` | The TCP peer (the proxy), when it differs from `ip`. Also in the audit log's extra fields. |
 | `ua` | User agent. |
 | `method`, `path` | HTTP method and path. |
 | `status` | HTTP status, when known. |
@@ -60,12 +61,13 @@ Fields that would be empty are left out.
 
 | Event | When | Reasons |
 |---|---|---|
-| `auth.login` | A login, by form or HTTP Basic. Failures are `failure`. | `unknown_user`, `bad_password`, `disabled`, `locked_out` |
-| `auth.lockout` | Failures locked an address or a username. `detail.scope` is `ip` or `user`. | `too_many_failures` |
-| `ratelimit.hit` | A login was refused because of a lockout. Logged at most once a minute per scope, address and name. | `locked_out` |
+| `auth.login` | A login, by form or HTTP Basic. Failures are `failure`. Refused (`locked_out`) attempts carry `detail.scope`; each one is on standard output, but the audit log gets at most one a minute per address and name, with `detail.suppressed` counting those left out since the previous row. | `unknown_user`, `bad_password`, `disabled`, `locked_out` |
+| `auth.lockout` | Failures locked a key. `detail.scope` is `ip` (an address), `user_ip` (a username from one address) or `password` (password changes); `detail.failures` is the count. | `too_many_failures` |
+| `auth.throttle` | A username reached 20 failures within 15 minutes from any addresses: further attempts are delayed, not refused. `detail.scope` is `user`. | `too_many_failures` |
+| `ratelimit.hit` | A login was refused because of a lockout (reason `locked_out`, logged at most once a minute per scope, address and name), or a logged-in user went over the API rate limit (reason `rate_limit`, status `429`, `detail.scope` `api` or `docker`, `detail.retry_after` in seconds; at most once a minute per user and scope). | `locked_out`, `rate_limit` |
 | `auth.logout` | A logout. | |
 | `auth.session_ip_change` | A session was used from a new address. `detail.from` and `detail.to` give both. | |
-| `account.password_change` | A user changed their own password. | as `auth.login`, and `invalid` |
+| `account.password_change` | A user changed their own password. Other sessions end; `detail.session_rotated` says whether this one got a new ID. | as `auth.login`, and `invalid` |
 | `account.logout_others` | A user ended their other sessions. | |
 | `session.revoke` | An admin ended one of a user's sessions. | |
 | `setup.window_open` | vuldeploy started with no accounts; the first-admin form is open. | |
@@ -133,7 +135,8 @@ suggest probing.
 
 | Signal | Query idea |
 |---|---|
-| Brute force | Any `auth.lockout`; many `auth.login` failures from one `ip`. |
+| Brute force | Any `auth.lockout` or `auth.throttle`; many `auth.login` failures from one `ip`. |
+| API abuse | `ratelimit.hit` with reason `rate_limit`, repeatedly from one actor. |
 | Probing other users | `authz.denied` with reason `not_owner`, or several `no_such_lab`, from one actor. |
 | Privilege changes | `user.role_change` with `detail.to` = `admin`; `user.create` with `detail.role` = `admin`. |
 | Setup page use | Any `setup.attempt`, or `setup.first_admin` you did not expect. |

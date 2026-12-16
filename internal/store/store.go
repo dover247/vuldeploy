@@ -34,9 +34,6 @@ const (
 	RoleUser  = "user"
 )
 
-// MinPassword is the minimum password length.
-const MinPassword = 8
-
 // SessionTTL is the longest a login lasts, however active it is.
 const SessionTTL = 7 * 24 * time.Hour
 
@@ -246,13 +243,11 @@ func now() int64 { return time.Now().Unix() }
 
 // Passwords --------------------------------------------------------------------
 
-// HashPassword returns a bcrypt hash.
+// HashPassword returns a bcrypt hash of a new password that meets the
+// policy (see checkPassword).
 func HashPassword(password string) (string, error) {
-	if len(password) < MinPassword {
-		return "", inputf("password: at least %d characters", MinPassword)
-	}
-	if len(password) > 72 {
-		return "", inputf("password: at most 72 characters")
+	if err := checkPassword("", password); err != nil {
+		return "", err
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(password), 12)
 	return string(h), err
@@ -365,6 +360,9 @@ func (s *Store) CreateUser(username, password, role string, hashed bool) (*User,
 	}
 	hash := password
 	if !hashed {
+		if err := checkPassword(username, password); err != nil {
+			return nil, err
+		}
 		var err error
 		if hash, err = HashPassword(password); err != nil {
 			return nil, err
@@ -418,6 +416,13 @@ func (s *Store) Authenticate(username, password string) (*User, error) {
 
 // SetPassword changes a password and ends the user's sessions.
 func (s *Store) SetPassword(id int64, password string) error {
+	u, err := s.User(id)
+	if err != nil {
+		return err
+	}
+	if err := checkPassword(u.Username, password); err != nil {
+		return err
+	}
 	h, err := HashPassword(password)
 	if err != nil {
 		return err

@@ -270,7 +270,7 @@ overrides the `listen` setting.
 ### user
 
 Manage web accounts. Usernames are 1 to 20 lowercase letters, digits or
-`-`, starting with a letter or digit. Passwords are 8 to 72 characters.
+`-`, starting with a letter or digit. Passwords are 12 to 72 characters, not a common password and not containing the username.
 
 | Command | Meaning |
 |---|---|

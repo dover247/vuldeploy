@@ -30,7 +30,7 @@ Open **Admin > Users**.
 
 1. Under **New user**, enter a username: 1 to 20 lowercase letters, digits
    or `-`, starting with a letter or digit.
-2. Enter a password of 8 to 72 characters, or click **Generate**. With a
+2. Enter a password of 12 to 72 characters, not a common password and not containing the username, or click **Generate**. With a
    generated password, the username and password are copied to your
    clipboard after creation.
 3. Choose the role, **User** or **Admin**.
