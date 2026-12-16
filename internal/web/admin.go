@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -65,7 +66,11 @@ func (s *Server) apiCreateUser(w http.ResponseWriter, r *http.Request, u *store.
 	if body.Role == "" {
 		body.Role = store.RoleUser
 	}
-	created, err := s.DB.CreateUser(body.Username, body.Password, body.Role, false)
+	err := LeftoverRange(r.Context(), s.E, body.Username)
+	var created *store.User
+	if err == nil {
+		created, err = s.DB.CreateUser(body.Username, body.Password, body.Role, false)
+	}
 	if err != nil {
 		target, _ := actorName(body.Username)
 		s.event(r, Event{Name: "user.create", Result: Failure, Reason: "invalid", Target: target, Detail: map[string]any{"error": err.Error()}})
@@ -84,13 +89,78 @@ func (s *Server) userFromPath(r *http.Request) (*store.User, error) {
 	return s.DB.User(id)
 }
 
-// lastAdmin reports whether target is the only enabled admin.
-func (s *Server) lastAdmin(target *store.User) bool {
-	if !target.IsAdmin() || target.Disabled {
-		return false
+// LeftoverRange refuses a new account named like a deleted one whose range
+// still has labs (removing it failed or is still running): the new account
+// would own them.
+func LeftoverRange(ctx context.Context, e *lab.Engine, username string) error {
+	if store.ValidUsername(username) != nil {
+		return nil // CreateUser says what is wrong
 	}
-	n, err := s.DB.AdminCount()
-	return err != nil || n <= 1
+	rg := lab.UserRange(username)
+	labs, err := e.Labs(ctx, rg.Network)
+	if err != nil {
+		return err
+	}
+	if len(labs) > 0 {
+		return lab.Errorf("the range %s still has %d lab(s) of a deleted account; remove them first ('vuldeploy --user %s destroy')",
+			rg.Network, len(labs), username)
+	}
+	return nil
+}
+
+// UserChangeEvents are the events of an account change, for the web and the
+// command line alike: user.role_change, user.disable, user.enable and
+// user.quota_change. Target and Owner are set; the caller adds the rest.
+func UserChangeEvents(ch *store.UserChange) []Event {
+	before, after := ch.Before, ch.After
+	var out []Event
+	add := func(name string, detail map[string]any) {
+		out = append(out, Event{Name: name, Target: after.Username, Owner: after.Username, Detail: detail})
+	}
+	if after.Role != before.Role {
+		add("user.role_change", map[string]any{"from": before.Role, "to": after.Role})
+	}
+	if after.Disabled != before.Disabled {
+		if after.Disabled {
+			add("user.disable", map[string]any{"sessions_revoked": ch.Sessions})
+		} else {
+			add("user.enable", nil)
+		}
+	}
+	quota := func(v any) any {
+		switch x := v.(type) {
+		case *int:
+			if x != nil {
+				return *x
+			}
+		case *string:
+			if x != nil {
+				return *x
+			}
+		}
+		return "default"
+	}
+	if quota(after.MaxLabs) != quota(before.MaxLabs) {
+		add("user.quota_change", map[string]any{"field": "max_labs", "from": quota(before.MaxLabs), "to": quota(after.MaxLabs)})
+	}
+	if quota(after.Memory) != quota(before.Memory) {
+		add("user.quota_change", map[string]any{"field": "memory", "from": quota(before.Memory), "to": quota(after.Memory)})
+	}
+	return out
+}
+
+// LastAdminEvent is the event of a change refused because it would leave no
+// enabled admin; name is the event the change would have been.
+func LastAdminEvent(name, username string) Event {
+	return Event{Name: name, Result: Denied, Reason: "last_admin", Target: username, Owner: username}
+}
+
+// deniedName is the event a refused update of an account would have been.
+func deniedName(up store.UserUpdate) string {
+	if up.Disabled != nil && *up.Disabled {
+		return "user.disable"
+	}
+	return "user.role_change"
 }
 
 func (s *Server) apiUpdateUser(w http.ResponseWriter, r *http.Request, u *store.User) {
@@ -114,12 +184,6 @@ func (s *Server) apiUpdateUser(w http.ResponseWriter, r *http.Request, u *store.
 		s.event(r, Event{Name: name, Result: result, Reason: reason, Target: target.Username, Owner: target.Username,
 			CrossUser: target.ID != u.ID, Detail: detail})
 	}
-	demoting := (body.Role != nil && *body.Role != store.RoleAdmin) || (body.Disabled != nil && *body.Disabled)
-	if demoting && s.lastAdmin(target) {
-		ev("user.role_change", Denied, "last_admin", nil)
-		writeErr(w, 422, "%s is the last admin", target.Username)
-		return
-	}
 	if body.Memory != nil && *body.Memory != "" {
 		if err := checkMemory(*body.Memory); err != nil {
 			ev("user.quota_change", Failure, "invalid", map[string]any{"field": "memory", "to": quoteRaw(*body.Memory)})
@@ -136,47 +200,29 @@ func (s *Server) apiUpdateUser(w http.ResponseWriter, r *http.Request, u *store.
 			up.ClearMemory = true
 		}
 	}
-	if err := s.DB.UpdateUser(target.ID, up); err != nil {
+	// All of it or nothing: no side effect runs unless the update committed.
+	ch, err := s.DB.ChangeUser(target.ID, up)
+	switch {
+	case errors.Is(err, store.ErrLastAdmin):
+		e := LastAdminEvent(deniedName(up), target.Username)
+		e.CrossUser = target.ID != u.ID
+		s.event(r, e)
+		writeErr(w, 422, "%s is the last admin", target.Username)
+		return
+	case err != nil:
 		ev("user.update", Failure, "invalid", map[string]any{"error": err.Error()})
 		s.fail(w, r, err)
 		return
 	}
-	updated, err := s.DB.User(target.ID)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if updated.Role != target.Role {
-		ev("user.role_change", Success, "", map[string]any{"from": target.Role, "to": updated.Role})
-	}
-	if updated.Disabled != target.Disabled {
-		if updated.Disabled {
-			// Disabled: their sessions are gone (UpdateUser), and so are their jobs.
-			ev("user.disable", Success, "", map[string]any{"jobs_cancelled": s.Jobs.CancelUser(target.ID)})
-		} else {
-			ev("user.enable", Success, "", nil)
+	for _, e := range UserChangeEvents(ch) {
+		if e.Name == "user.disable" {
+			// Their sessions ended with the update; their jobs end now.
+			e.Detail["jobs_cancelled"] = s.Jobs.CancelUser(target.ID)
 		}
+		e.CrossUser = target.ID != u.ID
+		s.event(r, e)
 	}
-	quota := func(v any) any {
-		switch x := v.(type) {
-		case *int:
-			if x != nil {
-				return *x
-			}
-		case *string:
-			if x != nil {
-				return *x
-			}
-		}
-		return "default"
-	}
-	if quota(updated.MaxLabs) != quota(target.MaxLabs) {
-		ev("user.quota_change", Success, "", map[string]any{"field": "max_labs", "from": quota(target.MaxLabs), "to": quota(updated.MaxLabs)})
-	}
-	if quota(updated.Memory) != quota(target.Memory) {
-		ev("user.quota_change", Success, "", map[string]any{"field": "memory", "from": quota(target.Memory), "to": quota(updated.Memory)})
-	}
-	writeJSON(w, 200, updated)
+	writeJSON(w, 200, ch.After)
 }
 
 func (s *Server) apiResetPassword(w http.ResponseWriter, r *http.Request, u *store.User) {
@@ -213,11 +259,6 @@ func (s *Server) apiDeleteUser(w http.ResponseWriter, r *http.Request, u *store.
 		writeErr(w, 422, "you cannot delete your own account")
 		return
 	}
-	if s.lastAdmin(target) {
-		s.event(r, Event{Name: "user.delete", Result: Denied, Reason: "last_admin", Target: target.Username, Owner: target.Username})
-		writeErr(w, 422, "%s is the last admin", target.Username)
-		return
-	}
 	rg := s.RangeOf(target)
 	labs := 0
 	if !rg.Default {
@@ -225,11 +266,16 @@ func (s *Server) apiDeleteUser(w http.ResponseWriter, r *http.Request, u *store.
 			labs = len(l)
 		}
 	}
-	cancelled := s.Jobs.CancelUser(target.ID)
 	if err := s.DB.DeleteUser(target.ID); err != nil {
+		if errors.Is(err, store.ErrLastAdmin) {
+			s.event(r, LastAdminEvent("user.delete", target.Username))
+			writeErr(w, 422, "%s is the last admin", target.Username)
+			return
+		}
 		s.fail(w, r, err)
 		return
 	}
+	cancelled := s.Jobs.CancelUser(target.ID)
 	s.event(r, Event{Name: "user.delete", Target: target.Username, Owner: target.Username, CrossUser: true, Network: rg.Network,
 		Detail: map[string]any{"labs_removed": labs, "jobs_cancelled": cancelled}})
 	// Remove the user's own range in the background, once their jobs
@@ -320,21 +366,19 @@ func (s *Server) apiContain(w http.ResponseWriter, r *http.Request, u *store.Use
 		writeErr(w, 422, "you cannot contain your own account")
 		return
 	}
-	if s.lastAdmin(target) {
-		s.event(r, Event{Name: "user.contain", Result: Denied, Reason: "last_admin", Target: target.Username, Owner: target.Username})
+	// Disabling ends the sessions in the same transaction.
+	disabled := true
+	ch, err := s.DB.ChangeUser(target.ID, store.UserUpdate{Disabled: &disabled})
+	if errors.Is(err, store.ErrLastAdmin) {
+		s.event(r, LastAdminEvent("user.contain", target.Username))
 		writeErr(w, 422, "%s is the last admin", target.Username)
 		return
 	}
-	sessions, err := s.DB.DeleteSessions(target.ID)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	disabled := true
-	if err := s.DB.UpdateUser(target.ID, store.UserUpdate{Disabled: &disabled}); err != nil {
-		s.fail(w, r, err)
-		return
-	}
+	sessions := ch.Sessions
 	cancelled := s.Jobs.CancelUser(target.ID)
 	// The account is contained by now; a Docker error only leaves labs running.
 	labs, labsErr := s.labsOf(r.Context(), target)
@@ -470,7 +514,7 @@ func (s *Server) apiAuditExport(w http.ResponseWriter, r *http.Request, u *store
 		return
 	}
 	s.event(r, Event{Name: "audit.export", Detail: map[string]any{"since": q.Since, "until": q.Until, "user": q.User,
-		"action": q.Action, "ip": q.IP, "result": q.Result}})
+		"action": q.Action, "ip": q.IP, "target": q.Target, "result": q.Result}})
 	setHeaders(w)
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Content-Security-Policy", jsonCSP)
@@ -496,3 +540,7 @@ func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request, u *store.Us
 	}
 	writeJSON(w, 200, map[string]any{"config_file": s.S.ConfigFile, "settings": rows})
 }
+
+// ParseTime reads a time of the audit filters: Unix seconds or RFC 3339
+// (0: not given). The command line's 'audit' shares it.
+func ParseTime(v string) (int64, error) { return parseTime(v) }

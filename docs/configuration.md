@@ -87,9 +87,9 @@ Value formats:
 
 - **Memory size**: a number with an optional `b`, `k`, `m` or `g` suffix,
   at least `6m`, for example `512m` or `2g`.
-- **Duration**: a Go duration such as `30m`, `8h` or `1h30m`. `0` turns the
-  limit off. `session_idle` and `audit_retention` also accept days, such as
-  `30d`; `lab_ttl` does not.
+- **Duration**: a Go duration such as `30m`, `8h` or `1h30m`, or a number
+  of days such as `1d` or `30d` (`lab_ttl`, `session_idle` and
+  `audit_retention` alike). `0` turns the limit off.
 - **Boolean**: `true` or `false` in the file. Environment variables also
   accept `1`, `0`, `yes`, `no`, `on` and `off`.
 - **Address list**: a TOML array of addresses and networks, such as

@@ -267,10 +267,11 @@ func TestMemoryZeroRejected(t *testing.T) {
 
 func TestHistoryHidesHiddenLabs(t *testing.T) {
 	e := setup(t, true)
-	_ = e.db.Record(store.Event{User: "amy", Action: "lab.deploy_hidden", Target: "mystery-ab12", Detail: "env=redis/unacc"})
-	_ = e.db.Record(store.Event{User: "amy", Action: "lab.stop", Target: "mystery-ab12", Detail: "error=redis-1 failed",
+	amy, _ := e.db.UserByName("amy")
+	_ = e.db.Record(store.Event{User: "amy", UserID: amy.ID, Action: "lab.deploy_hidden", Target: "mystery-ab12", Detail: "env=redis/unacc"})
+	_ = e.db.Record(store.Event{User: "amy", UserID: amy.ID, Action: "lab.stop", Target: "mystery-ab12", Detail: "error=redis-1 failed",
 		Extra: []byte(`{"hidden":true,"env":"redis/unacc"}`)})
-	_ = e.db.Record(store.Event{User: "amy", Action: "lab.stop", Target: "[1] a/b", Detail: "by=me"})
+	_ = e.db.Record(store.Event{User: "amy", UserID: amy.ID, Action: "lab.stop", Target: "[1] a/b", Detail: "by=me"})
 	c := e.login("amy", "user-pass-2026x")
 	_, text := e.do(c, "GET", "/api/history", "", nil)
 	if strings.Contains(text, "redis") {

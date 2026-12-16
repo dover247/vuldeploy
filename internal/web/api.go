@@ -426,7 +426,9 @@ var secretDetail = map[string]bool{"lab.deploy_hidden": true, "deploy-hidden": t
 
 func (s *Server) apiHistory(w http.ResponseWriter, r *http.Request, u *store.User) {
 	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	events, err := s.DB.Audit(store.AuditQuery{User: u.Username, Before: before, Limit: 100})
+	// By account ID, not name: a new account with a deleted one's name
+	// must not see its history.
+	events, err := s.DB.Audit(store.AuditQuery{UserID: u.ID, Before: before, Limit: 100})
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -719,32 +721,9 @@ func checkMemory(v string) error {
 func (s *Server) action(r *http.Request, u *store.User, name string, b actionBody) (string, jobs.Func, error) {
 	ctx := r.Context()
 	rg := s.RangeOf(u)
-	quota := s.QuotaOf(u)
 
 	deployOptions := func() (lab.Options, error) {
-		o := lab.Options{Egress: s.S.Egress, Memory: quota.Memory, ForceMemory: !u.IsAdmin()}
-		if !u.IsAdmin() {
-			o.PidsLimit, o.CPUs = s.S.UserPids, s.S.UserCPUs
-		}
-		if b.Egress != nil {
-			if !u.IsAdmin() && *b.Egress {
-				return o, lab.Errorf("only admins can give labs internet access")
-			}
-			o.Egress = *b.Egress
-		}
-		if !u.IsAdmin() {
-			o.Egress = false
-		}
-		if b.Memory != "" {
-			if err := checkMemory(b.Memory); err != nil {
-				return o, err
-			}
-			if !u.IsAdmin() && quota.Memory != "" && config.MemoryBytes(b.Memory) > config.MemoryBytes(quota.Memory) {
-				return o, lab.Errorf("memory is limited to %s per container", quota.Memory)
-			}
-			o.Memory = b.Memory
-		}
-		return o, nil
+		return DeployOptions(s.S, u, DeployRequest{Egress: b.Egress, Memory: b.Memory})
 	}
 
 	switch name {
@@ -1167,41 +1146,16 @@ func (s *Server) labAction(ctx context.Context, r *http.Request, u *store.User, 
 		if err := s.E.Lifecycle(ctx, l.Project, "start", w); err != nil {
 			return err
 		}
-		return s.rearm(u, l)
+		return RearmLab(s.DB, s.S, l.Project, RangeOwner(s.DB, l.Network))
 	case "reset":
-		owner := s.ownerRange(l)
-		quota := s.QuotaOf(u)
-		if err := s.E.Reset(ctx, owner, l, func(o *lab.Options) {
-			if !u.IsAdmin() {
-				o.Egress, o.Memory, o.ForceMemory = false, quota.Memory, true
-				o.PidsLimit, o.CPUs = s.S.UserPids, s.S.UserCPUs
-			}
-		}, w); err != nil {
+		// The limits and lifetime are the lab owner's, whoever resets it.
+		owner := RangeOwner(s.DB, l.Network)
+		if err := s.E.Reset(ctx, s.ownerRange(l), l, func(o *lab.Options) { UserLimits(s.S, owner, o) }, w); err != nil {
 			return err
 		}
-		return s.rearm(u, l)
+		return RearmLab(s.DB, s.S, l.Project, owner)
 	}
 	return nil
-}
-
-// rearm gives a started or reset lab a fresh lifetime if it expires.
-func (s *Server) rearm(u *store.User, l *lab.Lab) error {
-	m, err := s.DB.Lab(l.Project)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if m.Expires == nil {
-		return nil
-	}
-	ttl := s.QuotaOf(u).TTL
-	if ttl == 0 {
-		ttl = time.Duration(*m.Expires-m.Created) * time.Second
-	}
-	t := time.Now().Add(ttl).Unix()
-	return s.DB.SetExpiry(l.Project, &t)
 }
 
 // ownerRange returns the range a lab lives on.
@@ -1466,7 +1420,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, u *store.User, t
 
 // jobFinished records the end of every job.
 func (s *Server) jobFinished(j *jobs.Job) {
-	e := Event{Name: "job.finish", Actor: j.User, Target: j.Title, JobID: j.ID, RequestID: j.RequestID,
+	e := Event{Name: "job.finish", Actor: j.User, ActorID: j.UserID, Target: j.Title, JobID: j.ID, RequestID: j.RequestID,
 		Detail: map[string]any{"status": j.Status}}
 	if j.Started != nil && j.Finished != nil {
 		e.Detail["duration_ms"] = j.Finished.Sub(*j.Started).Milliseconds()

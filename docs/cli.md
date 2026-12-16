@@ -18,15 +18,19 @@ Anyone who can run these commands controls Docker on the host. See
 
 - Commands act on the **admin range** (`vuldeploy` by default). Add
   `--user NAME` to act on a web user's range (`vdu-NAME`).
-- Command-line deploys do not apply web quotas, expiry, the free-memory
-  check or the user CPU and process limits. A deploy to a user's range
-  still keeps that range offline and still refuses environments that weaken
-  isolation, unless `user_risky_envs` is on.
-- Command-line actions are recorded in the audit log with the actor
-  `cli:<unix user>` (or `cli`) and short action names (`deploy`, `down`,
-  `destroy`, `update`, `user-add`, `user-update`, `user-password`,
-  `user-delete`). They are not printed as JSON events on the container's
-  output.
+- Deploys on the admin range have no quota or expiry. With `--user`, a
+  deploy (`up`, `apply`, `random`) must name an existing account that is not
+  an admin, and gets the same limits as when that user deploys on the web:
+  memory, CPU and process caps on every container, no internet access
+  (`--egress` is refused), no environments that weaken isolation unless
+  `user_risky_envs` is on, and expiry after `lab_ttl`. `start` and `reset`
+  give an expiring lab its owner's `lab_ttl` again. The running-lab limit
+  and the free-memory check apply on the web only.
+- Command-line actions are recorded in the audit log with the same event
+  names and results as the web (`lab.deploy`, `lab.remove`, `range.destroy`,
+  `user.create`, `user.role_change`, ...), with the actor `cli:<unix user>`
+  (or `cli`). The JSON event line is also written to standard error when
+  that is not a terminal, or with `-v`; never with `-q`.
 
 ## Naming environments and labs
 
@@ -142,8 +146,8 @@ vuldeploy --user alice up tomcat/CVE-2017-12615
 
 | Option | Meaning |
 |---|---|
-| `--egress` / `--no-egress` | Let the labs' own networks reach the internet, or not (default: the `egress` setting). Ignored for user ranges, which stay offline. |
-| `--memory SIZE` | Memory limit per container, such as `2g`. |
+| `--egress` / `--no-egress` | Let the labs' own networks reach the internet, or not (default: the `egress` setting). `--egress` is refused with `--user`: user ranges stay offline. |
+| `--memory SIZE` | Memory limit per container, such as `2g`. With `--user`, at most the user's memory quota. |
 | `--wait` | Wait until containers are running or healthy. |
 | `-j`, `--jobs N` | Deploy N environments in parallel (default: the `jobs` setting). |
 | `-y`, `--yes` | Do not ask for confirmation. |
@@ -289,7 +293,10 @@ Manage web accounts. Usernames are 1 to 20 lowercase letters, digits or
 | `--memory SIZE` | Memory per container, such as `1g`. `default` returns to the default. |
 | `--enable` / `--disable` | Allow logging in again, or block it and end the user's sessions. |
 
-The last enabled admin cannot be demoted, disabled or deleted.
+The last enabled admin cannot be demoted, disabled or deleted. An update
+is checked first and applied whole or not at all. `user add` refuses a name
+whose range (`vdu-NAME`) still has labs of a deleted account; remove them
+with `vuldeploy --user NAME destroy` first.
 
 ```bash
 vuldeploy user add alice
@@ -303,14 +310,25 @@ vuldeploy user set eve --disable
 
 ### audit
 
-Show the newest audit events, printed oldest first.
+Show the newest audit events (web and command line), printed oldest first,
+with the filters of the web Audit log page.
 
 | Option | Meaning |
 |---|---|
-| `--for USER` | Only events by this user. |
-| `--action NAME` | Only this event name, such as `auth.login`. |
+| `--for USER` | Only events by this actor, as logged: a username, `cli:NAME`, `system`. |
+| `--action NAME` | Only this event name, exact, such as `auth.login` (see [monitoring.md](monitoring.md#event-names)). |
+| `--ip ADDR` | Only events from this client address. |
+| `--result R` | Only `success`, `failure` or `denied`. |
+| `--target TEXT` | Only events whose target contains TEXT. |
+| `--since T`, `--until T` | Only events at or after, or at or before, T: Unix seconds, RFC 3339 (`2026-12-01T00:00:00Z`) or an age such as `24h` or `7d`. |
 | `-n`, `--limit N` | Number of events (default 50, at most 500). |
-| `--json` | Print JSON. |
+| `--json` | Print the events as a JSON array. |
+| `--jsonl` | Export every matching event as JSON lines, oldest first (like **Export** on the web). |
+
+```bash
+vuldeploy audit --action auth.login --result failure --since 24h
+vuldeploy audit --for alice --since 2026-12-01T00:00:00Z --jsonl > alice.jsonl
+```
 
 ## Maintenance
 

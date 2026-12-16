@@ -161,7 +161,7 @@ once across all users.
 | `GET /api/account/sessions` | The current user's sessions. `current` marks this one. |
 | `POST /api/account/password` | Change the password. Body: `{"current": "...", "new": "..."}`. Ends every other session; this one continues under a new session cookie. See [password rules](#password-rules). |
 | `POST /api/account/logout-others` | End every session except this one. |
-| `GET /api/history?before=ID` | The user's own audit events, 100 per page, newest first. Pass the last `id` as `before` for the next page. |
+| `GET /api/history?before=ID` | The user's own audit events (by account ID), 100 per page, newest first. Pass the last `id` as `before` for the next page. |
 
 ### Catalog and progress
 

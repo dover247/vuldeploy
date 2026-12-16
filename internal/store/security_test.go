@@ -138,13 +138,20 @@ func TestMigrateOldDatabase(t *testing.T) {
 	if err != nil || len(ev) != 1 || ev[0].Action != "deploy" || ev[0].Result != "" {
 		t.Fatalf("old audit rows: %v %+v", err, ev)
 	}
+	if ev[0].UserID != 1 {
+		t.Errorf("old row of an existing account not attributed: %+v", ev[0])
+	}
 	if err := s.Record(Event{User: "old", Action: "lab.deploy", Result: "success", RequestID: "r1", Extra: []byte(`{"env":"a/b"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	if m, err := s.Lab("vdu-old-x"); err != nil || m.OwnerName != "" || m.Egress {
 		t.Fatalf("lab meta: %v %+v", err, m)
 	}
-	// From now on, IDs are never reused.
+	// From now on, IDs are never reused. (The old admin is demoted first:
+	// the last enabled admin cannot be deleted.)
+	if _, err := s.db.Exec(`UPDATE users SET role = 'user' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DeleteUser(1); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +198,7 @@ func TestAuditFiltersAndCleaning(t *testing.T) {
 	if strings.ContainsAny(ev[0].Target, "\n\r") {
 		t.Errorf("control characters kept: %q", ev[0].Target)
 	}
-	ev, _ = s.Audit(AuditQuery{Result: "success"})
+	ev, _ = s.Audit(AuditQuery{User: "ann", Result: "success"})
 	if len(ev[0].Detail) > MaxField || !strings.HasPrefix(ev[0].Detail, "é") || strings.ContainsRune(ev[0].Detail, '�') {
 		t.Errorf("detail not capped cleanly: %d bytes", len(ev[0].Detail))
 	}

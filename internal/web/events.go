@@ -38,6 +38,7 @@ type Event struct {
 	Reason    string // why it failed or was denied, e.g. bad_password
 	Level     slog.Level
 	Actor     string // default: the request's user, or "anonymous"
+	ActorID   int64  // the actor's account; default: the request's user, else the account named Actor
 	ActorRaw  string // the name an unknown or invalid actor gave
 	Role      string
 	Target    string // what was acted on, as people read it
@@ -174,10 +175,41 @@ func (s *Server) event(r *http.Request, e Event) {
 	if e.RequestID == "" {
 		e.RequestID = info.id
 	}
+	if e.ActorID == 0 && info.user != nil && info.user.Username == e.Actor {
+		e.ActorID = info.user.ID
+	}
+	if e.ActorID == 0 && r != nil && info.user == nil && store.ValidUsername(e.Actor) == nil {
+		// Before login (auth.login ...): the account the name belongs to now.
+		if u, err := s.DB.UserByName(e.Actor); err == nil {
+			e.ActorID = u.ID
+		}
+	}
 	var ip, ua, method, path string
 	if r != nil {
 		ip, ua, method, path = clientIP(r), store.Clean(r.UserAgent(), store.MaxField), r.Method, store.Clean(r.URL.Path, store.MaxField)
 	}
+	_ = emit(s.DB, s.eventLogger(), e, ip, info.peer, ua, method, path, info.session)
+}
+
+// EmitEvent records an event that happened outside a request, such as a
+// command line action: the same JSON line, written to w (nil: none), and the
+// same audit row as the web's. e.Actor must be set.
+func EmitEvent(db *store.Store, w io.Writer, e Event) error {
+	if e.Result == "" {
+		e.Result = Success
+	}
+	if e.Level == 0 && e.Result != Success {
+		e.Level = slog.LevelWarn
+	}
+	logger := newEventLogger(io.Discard)
+	if w != nil {
+		logger = newEventLogger(w)
+	}
+	return emit(db, logger, e, "", "", "", "", "", "")
+}
+
+// emit writes a complete event to the log and the audit table.
+func emit(db *store.Store, logger *slog.Logger, e Event, ip, peer, ua, method, path, session string) error {
 
 	// Standard output.
 	attrs := []slog.Attr{slog.String("app", "vuldeploy"), slog.String("result", e.Result), slog.String("actor", e.Actor)}
@@ -190,7 +222,7 @@ func (s *Server) event(r *http.Request, e Event) {
 	add("actor_raw", e.ActorRaw)
 	add("role", e.Role)
 	add("ip", ip)
-	add("peer_ip", info.peer)
+	add("peer_ip", peer)
 	add("ua", ua)
 	add("method", method)
 	add("path", path)
@@ -198,7 +230,7 @@ func (s *Server) event(r *http.Request, e Event) {
 		attrs = append(attrs, slog.Int("status", e.Status))
 	}
 	add("request_id", e.RequestID)
-	add("session", info.session)
+	add("session", session)
 	add("target", store.Clean(e.Target, store.MaxField))
 	add("owner", e.Owner)
 	add("network", e.Network)
@@ -216,15 +248,15 @@ func (s *Server) event(r *http.Request, e Event) {
 	if len(e.Detail) > 0 {
 		attrs = append(attrs, slog.Any("detail", e.Detail))
 	}
-	s.eventLogger().LogAttrs(context.Background(), e.Level, e.Name, attrs...)
+	logger.LogAttrs(context.Background(), e.Level, e.Name, attrs...)
 	if e.StdoutOnly {
-		return
+		return nil
 	}
 
 	// Audit log.
 	extra := map[string]any{}
-	for k, v := range map[string]string{"role": e.Role, "session": info.session, "method": method, "path": path,
-		"network": e.Network, "env": e.Env, "lab": e.Lab, "actor_raw": e.ActorRaw, "peer_ip": info.peer} {
+	for k, v := range map[string]string{"role": e.Role, "session": session, "method": method, "path": path,
+		"network": e.Network, "env": e.Env, "lab": e.Lab, "actor_raw": e.ActorRaw, "peer_ip": peer} {
 		if v != "" {
 			extra[k] = v
 		}
@@ -245,13 +277,14 @@ func (s *Server) event(r *http.Request, e Event) {
 		extra["detail"] = e.Detail
 	}
 	raw, _ := json.Marshal(extra)
-	err := s.DB.Record(store.Event{User: e.Actor, IP: ip, Action: e.Name, Target: e.Target, Detail: summary(e),
+	err := db.Record(store.Event{User: e.Actor, UserID: e.ActorID, IP: ip, Action: e.Name, Target: e.Target, Detail: summary(e),
 		Result: e.Result, Reason: e.Reason, UA: ua, Owner: e.Owner, RequestID: e.RequestID, Extra: raw})
 	if err != nil {
-		s.eventLogger().LogAttrs(context.Background(), slog.LevelError, "audit_write_error",
+		logger.LogAttrs(context.Background(), slog.LevelError, "audit_write_error",
 			slog.String("app", "vuldeploy"), slog.String("result", Failure), slog.String("actor", "system"),
 			slog.String("lost_event", e.Name), slog.String("error", err.Error()))
 	}
+	return err
 }
 
 // summary is the audit page's Detail column: the reason, then the details.

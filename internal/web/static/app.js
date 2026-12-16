@@ -1300,6 +1300,7 @@ async function viewAudit() {
   const user = h("input", { placeholder: "User", "aria-label": "User" });
   const action = h("input", { placeholder: "Event (lab.deploy, auth.login, …)", "aria-label": "Event" });
   const ip = h("input", { placeholder: "IP", "aria-label": "IP" });
+  const target = h("input", { placeholder: "Target contains", "aria-label": "Target" });
   const result = h("select", { "aria-label": "Result" }, h("option", { value: "" }, "Any result"),
     ...["success", "failure", "denied"].map(v => h("option", { value: v }, v)));
   const since = h("input", { type: "datetime-local", "aria-label": "Since", title: "Since" });
@@ -1308,7 +1309,7 @@ async function viewAudit() {
   let events = [];
   const filters = () => {
     const q = new URLSearchParams();
-    for (const [k, el] of [["user", user], ["action", action], ["ip", ip], ["result", result]]) if (el.value.trim()) q.set(k, el.value.trim());
+    for (const [k, el] of [["user", user], ["action", action], ["ip", ip], ["target", target], ["result", result]]) if (el.value.trim()) q.set(k, el.value.trim());
     for (const [k, el] of [["since", since], ["until", until]]) if (el.value) q.set(k, Math.floor(new Date(el.value).getTime() / 1000));
     return q;
   };
@@ -1334,7 +1335,7 @@ async function viewAudit() {
   };
   setTitle("Audit log", "Who did what, and when");
   setView(h("form", { class: "filters", onsubmit: ev => { ev.preventDefault(); load(false); } },
-    user, action, ip, result, h("label", { class: "inline-field" }, h("span", {}, "From"), since), h("label", { class: "inline-field" }, h("span", {}, "To"), until), h("button", { class: "btn", type: "submit" }, icon("search"), "Filter"),
+    user, action, ip, target, result, h("label", { class: "inline-field" }, h("span", {}, "From"), since), h("label", { class: "inline-field" }, h("span", {}, "To"), until), h("button", { class: "btn", type: "submit" }, icon("search"), "Filter"),
     btn("Export", exportLog, { ic: "download", title: "Download the matching events as JSON lines" })), holder);
   load(false);
 }

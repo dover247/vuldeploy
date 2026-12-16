@@ -400,10 +400,8 @@ func Load(opts Options, env map[string]string) (*Settings, error) {
 	if perr != nil || prefix.Masked() != prefix {
 		return nil, fail("subnet", "must be a network such as 10.250.0.0/20")
 	}
-	if ttl == "" || ttl == "0" {
-		s.LabTTL = 0
-	} else if s.LabTTL, perr = time.ParseDuration(ttl); perr != nil || s.LabTTL < 0 {
-		return nil, fail("lab_ttl", "must be a duration such as 8h or 30m, or 0")
+	if s.LabTTL, perr = ParseDays(ttl); perr != nil {
+		return nil, fail("lab_ttl", "must be a duration such as 8h, 30m or 1d, or 0")
 	}
 	if s.SessionIdle, perr = ParseDays(idle); perr != nil {
 		return nil, fail("session_idle", "must be a duration such as 12h or 30m, or 0")
@@ -500,10 +498,6 @@ func validName(s string) bool { return nameRe.MatchString(s) }
 
 // Values returns the settings as display strings, keyed by setting name.
 func (s *Settings) Values() map[string]string {
-	ttl := "0"
-	if s.LabTTL > 0 {
-		ttl = ShortDuration(s.LabTTL)
-	}
 	return map[string]string{
 		"vulhub_dir": s.VulhubDir, "vulhub_repo": s.VulhubRepo,
 		"network": s.Network, "subnet": s.Subnet,
@@ -511,7 +505,7 @@ func (s *Settings) Values() map[string]string {
 		"egress": strconv.FormatBool(s.Egress), "jobs": strconv.Itoa(s.Jobs),
 		"listen":     s.Listen,
 		"public_url": s.PublicURL, "user_memory": s.UserMemory,
-		"user_max_labs": strconv.Itoa(s.UserMaxLabs), "lab_ttl": ttl,
+		"user_max_labs": strconv.Itoa(s.UserMaxLabs), "lab_ttl": showDays(s.LabTTL),
 		"expiry_action":      s.ExpiryAction,
 		"user_risky_envs":    strconv.FormatBool(s.UserRiskyEnvs),
 		"min_free_memory_mb": strconv.Itoa(s.MinFreeMemoryMB),
@@ -563,7 +557,7 @@ const Template = `# vuldeploy configuration. Every key is optional; remove the l
 # public_url = "http://lab.example.net:5600"
 # user_memory = "2g"         # memory limit forced on users' containers
 # user_max_labs = 3          # running labs per user, 0 = unlimited (admins: none)
-# lab_ttl = "8h"             # users' labs expire after this, 0 = never
+# lab_ttl = "8h"             # users' labs expire after this (e.g. 30m, 8h, 1d), 0 = never
 # expiry_action = "stop"     # or "remove"
 # user_risky_envs = false    # let users deploy privileged environments
 # min_free_memory_mb = 1024  # refuse user deploys when the host has less

@@ -42,6 +42,9 @@ var usernameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,19}$`)
 // ErrNotFound means no such row.
 var ErrNotFound = errors.New("not found")
 
+// ErrLastAdmin means a change would leave no enabled admin.
+var ErrLastAdmin = errors.New("the last enabled admin cannot be demoted, disabled or deleted")
+
 // InputError is invalid input from the user.
 type InputError struct{ Msg string }
 
@@ -102,7 +105,7 @@ CREATE TABLE IF NOT EXISTS audit (
     action TEXT NOT NULL,
     target TEXT NOT NULL DEFAULT '',
     detail TEXT NOT NULL DEFAULT ''
-    -- result, reason, ua, owner, request_id, extra: added by migrate
+    -- result, reason, ua, owner, request_id, extra, user_id: added by migrate
 );
 CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
 CREATE INDEX IF NOT EXISTS audit_user ON audit(user, time);
@@ -135,7 +138,8 @@ func Open(stateDir string) (*Store, error) {
 // added are columns of later versions, created when missing.
 var added = map[string][]string{
 	"audit": {"result TEXT NOT NULL DEFAULT ''", "reason TEXT NOT NULL DEFAULT ''", "ua TEXT NOT NULL DEFAULT ''",
-		"owner TEXT NOT NULL DEFAULT ''", "request_id TEXT NOT NULL DEFAULT ''", "extra TEXT NOT NULL DEFAULT ''"},
+		"owner TEXT NOT NULL DEFAULT ''", "request_id TEXT NOT NULL DEFAULT ''", "extra TEXT NOT NULL DEFAULT ''",
+		"user_id INTEGER"}, // the actor's account; NULL: unknown (anonymous, CLI, or before this column)
 	"labs": {"owner_name TEXT NOT NULL DEFAULT ''", "egress INTEGER NOT NULL DEFAULT 0", "risky INTEGER NOT NULL DEFAULT 0"},
 }
 
@@ -158,6 +162,7 @@ func columns(db *sql.DB, table string) (map[string]bool, error) {
 
 // migrate upgrades a database made by an older version.
 func migrate(db *sql.DB) error {
+	newAuditUserID := false
 	for _, table := range []string{"audit", "labs"} {
 		have, err := columns(db, table)
 		if err != nil {
@@ -171,12 +176,41 @@ func migrate(db *sql.DB) error {
 			if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + c); err != nil {
 				return err
 			}
+			if table == "audit" && name == "user_id" {
+				newAuditUserID = true
+			}
 		}
 	}
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS audit_ip ON audit(ip, time)`); err != nil {
+	for _, q := range []string{`CREATE INDEX IF NOT EXISTS audit_ip ON audit(ip, time)`,
+		`CREATE INDEX IF NOT EXISTS audit_user_id ON audit(user_id, id)`} {
+		if _, err := db.Exec(q); err != nil {
+			return err
+		}
+	}
+	if err := autoincrementUsers(db); err != nil {
 		return err
 	}
-	return autoincrementUsers(db)
+	if newAuditUserID {
+		return backfillAuditUserID(db)
+	}
+	return nil
+}
+
+// backfillAuditUserID attributes old audit rows to accounts where that is
+// certain: the row's actor is the name of an existing account, and the row
+// was written after that account was created (names are unique, so no other
+// account had the name then). Rows of a deleted account, or of an earlier
+// account with a reused name, stay unattributed and out of anyone's history.
+// A name whose deletion was logged after its current account's creation
+// (the clock went back) is left alone too.
+func backfillAuditUserID(db *sql.DB) error {
+	_, err := db.Exec(`UPDATE audit SET user_id = (
+            SELECT u.id FROM users u WHERE u.username = audit.user AND audit.time >= u.created)
+        WHERE user_id IS NULL AND EXISTS (
+            SELECT 1 FROM users u WHERE u.username = audit.user AND audit.time >= u.created
+            AND NOT EXISTS (SELECT 1 FROM audit d WHERE d.action IN ('user.delete', 'user-delete')
+                AND d.target = u.username AND d.time >= u.created))`)
+	return err
 }
 
 // autoincrementUsers rebuilds an old users table, whose IDs could be reused
@@ -238,6 +272,48 @@ func autoincrementUsers(db *sql.DB) error {
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
+
+// execer is a connection inside a transaction.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// writeTx runs fn in a transaction that takes the write lock first (BEGIN
+// IMMEDIATE), so what fn reads cannot change before it commits, even from
+// another process using the same database. An error from fn rolls back.
+func (s *Store) writeTx(fn func(ctx context.Context, tx execer) error) (err error) {
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	done := false
+	defer func() {
+		if !done {
+			_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+		}
+	}()
+	if err := fn(ctx, conn); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return err
+	}
+	done = true
+	return nil
+}
+
+// enabledAdminsExcept counts the enabled admins other than id.
+func enabledAdminsExcept(ctx context.Context, tx execer, id int64) (int, error) {
+	var n int
+	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE role = 'admin' AND disabled = 0 AND id <> ?`, id).Scan(&n)
+	return n, err
+}
 
 func now() int64 { return time.Now().Unix() }
 
@@ -435,57 +511,93 @@ func (s *Store) SetPassword(id int64, password string) error {
 }
 
 // UserUpdate is a change to an account; nil fields stay as they are.
+// ClearMaxLabs and ClearMemory put a quota back to the configured default
+// and win over MaxLabs and Memory. Memory is validated by the caller.
 type UserUpdate struct {
 	Role         *string
 	Disabled     *bool
-	MaxLabs      *int // -1: back to the default
+	MaxLabs      *int // 0: unlimited; negative values are refused
 	Memory       *string
 	ClearMemory  bool
 	ClearMaxLabs bool
 }
 
-// UpdateUser changes role, disabled state or quotas.
+// UserChange is what ChangeUser did.
+type UserChange struct {
+	Before, After *User
+	Sessions      int // sessions ended because the update disabled the account
+}
+
+// UpdateUser changes role, disabled state or quotas; see ChangeUser.
 func (s *Store) UpdateUser(id int64, up UserUpdate) error {
-	if up.Role != nil {
-		if *up.Role != RoleAdmin && *up.Role != RoleUser {
-			return inputf("role must be %q or %q", RoleAdmin, RoleUser)
-		}
-		if _, err := s.db.Exec(`UPDATE users SET role = ? WHERE id = ?`, *up.Role, id); err != nil {
-			return err
-		}
+	_, err := s.ChangeUser(id, up)
+	return err
+}
+
+// ChangeUser validates an update, then applies all of it in one transaction,
+// or nothing. Disabling ends the account's sessions in the same transaction.
+// It returns ErrLastAdmin, and changes nothing, when the update would leave
+// no enabled admin.
+func (s *Store) ChangeUser(id int64, up UserUpdate) (*UserChange, error) {
+	if up.Role != nil && *up.Role != RoleAdmin && *up.Role != RoleUser {
+		return nil, inputf("role must be %q or %q", RoleAdmin, RoleUser)
 	}
-	if up.Disabled != nil {
-		if _, err := s.db.Exec(`UPDATE users SET disabled = ? WHERE id = ?`, *up.Disabled, id); err != nil {
+	if !up.ClearMaxLabs && up.MaxLabs != nil && *up.MaxLabs < 0 {
+		return nil, inputf("max labs must be 0 (unlimited) or more")
+	}
+	ch := &UserChange{}
+	err := s.writeTx(func(ctx context.Context, tx execer) error {
+		before, err := scanUser(tx.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = ?`, id))
+		if err != nil {
 			return err
 		}
-		if *up.Disabled {
-			if _, err := s.db.Exec(`DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
+		after := *before
+		if up.Role != nil {
+			after.Role = *up.Role
+		}
+		if up.Disabled != nil {
+			after.Disabled = *up.Disabled
+		}
+		switch {
+		case up.ClearMaxLabs:
+			after.MaxLabs = nil
+		case up.MaxLabs != nil:
+			v := *up.MaxLabs
+			after.MaxLabs = &v
+		}
+		switch {
+		case up.ClearMemory:
+			after.Memory = nil
+		case up.Memory != nil:
+			v := *up.Memory
+			after.Memory = &v
+		}
+		if before.IsAdmin() && !before.Disabled && (!after.IsAdmin() || after.Disabled) {
+			if n, err := enabledAdminsExcept(ctx, tx, id); err != nil {
 				return err
+			} else if n == 0 {
+				return ErrLastAdmin
 			}
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET role = ?, disabled = ?, max_labs = ?, memory = ? WHERE id = ?`,
+			after.Role, after.Disabled, after.MaxLabs, after.Memory, id); err != nil {
+			return err
+		}
+		if up.Disabled != nil && *up.Disabled {
+			res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id)
+			if err != nil {
+				return err
+			}
+			n, _ := res.RowsAffected()
+			ch.Sessions = int(n)
+		}
+		ch.Before, ch.After = before, &after
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	if up.ClearMaxLabs {
-		if _, err := s.db.Exec(`UPDATE users SET max_labs = NULL WHERE id = ?`, id); err != nil {
-			return err
-		}
-	} else if up.MaxLabs != nil {
-		if *up.MaxLabs < 0 {
-			return inputf("max labs must be 0 (unlimited) or more")
-		}
-		if _, err := s.db.Exec(`UPDATE users SET max_labs = ? WHERE id = ?`, *up.MaxLabs, id); err != nil {
-			return err
-		}
-	}
-	if up.ClearMemory {
-		if _, err := s.db.Exec(`UPDATE users SET memory = NULL WHERE id = ?`, id); err != nil {
-			return err
-		}
-	} else if up.Memory != nil {
-		if _, err := s.db.Exec(`UPDATE users SET memory = ? WHERE id = ?`, *up.Memory, id); err != nil {
-			return err
-		}
-	}
-	return nil
+	return ch, nil
 }
 
 // AdminCount returns the number of enabled admins.
@@ -495,10 +607,24 @@ func (s *Store) AdminCount() (int, error) {
 	return n, err
 }
 
-// DeleteUser removes an account, its sessions and its progress.
+// DeleteUser removes an account, its sessions and its progress. It returns
+// ErrLastAdmin, and deletes nothing, for the last enabled admin.
 func (s *Store) DeleteUser(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM users WHERE id = ?`, id)
-	return err
+	return s.writeTx(func(ctx context.Context, tx execer) error {
+		u, err := scanUser(tx.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = ?`, id))
+		if err != nil {
+			return err
+		}
+		if u.IsAdmin() && !u.Disabled {
+			if n, err := enabledAdminsExcept(ctx, tx, id); err != nil {
+				return err
+			} else if n == 0 {
+				return ErrLastAdmin
+			}
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+		return err
+	})
 }
 
 // Sessions ------------------------------------------------------------------------
@@ -842,6 +968,7 @@ type Event struct {
 	ID        int64           `json:"id"`
 	Time      int64           `json:"time"`
 	User      string          `json:"user"`
+	UserID    int64           `json:"user_id,omitempty"` // the actor's account; 0: unknown
 	IP        string          `json:"ip"`
 	Action    string          `json:"action"`
 	Target    string          `json:"target"`
@@ -885,21 +1012,29 @@ func (s *Store) Record(e Event) error {
 	if e.Time == 0 {
 		e.Time = now()
 	}
+	if e.Result == "" {
+		e.Result = "success"
+	}
 	extra := string(e.Extra)
 	if len(extra) > 16<<10 || (extra != "" && !json.Valid(e.Extra)) {
 		extra = ""
 	}
-	_, err := s.db.Exec(`INSERT INTO audit (time, user, ip, action, target, detail, result, reason, ua, owner, request_id, extra)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	var uid any
+	if e.UserID > 0 {
+		uid = e.UserID
+	}
+	_, err := s.db.Exec(`INSERT INTO audit (time, user, ip, action, target, detail, result, reason, ua, owner, request_id, extra, user_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.Time, Clean(e.User, 80), Clean(e.IP, 64), Clean(e.Action, 64), Clean(e.Target, MaxField),
 		Clean(e.Detail, MaxField), Clean(e.Result, 16), Clean(e.Reason, 64), Clean(e.UA, MaxField),
-		Clean(e.Owner, 80), Clean(e.RequestID, 32), extra)
+		Clean(e.Owner, 80), Clean(e.RequestID, 32), extra, uid)
 	return err
 }
 
 // AuditQuery filters the audit log.
 type AuditQuery struct {
 	User   string
+	UserID int64 // the actor's account (0: any)
 	Action string
 	IP     string
 	Target string // part of the target
@@ -915,6 +1050,9 @@ func (q AuditQuery) where() (string, []any) {
 	add := func(cond string, v any) { where, args = append(where, cond), append(args, v) }
 	if q.User != "" {
 		add("user = ?", q.User)
+	}
+	if q.UserID > 0 {
+		add("user_id = ?", q.UserID)
 	}
 	if q.Action != "" {
 		add("action = ?", q.Action)
@@ -940,16 +1078,18 @@ func (q AuditQuery) where() (string, []any) {
 	return strings.Join(where, " AND "), args
 }
 
-const auditColumns = `id, time, user, ip, action, target, detail, result, reason, ua, owner, request_id, extra`
+const auditColumns = `id, time, user, ip, action, target, detail, result, reason, ua, owner, request_id, extra, user_id`
 
 func scanEvent(rows *sql.Rows) (Event, error) {
 	var e Event
 	var extra string
+	var uid sql.NullInt64
 	err := rows.Scan(&e.ID, &e.Time, &e.User, &e.IP, &e.Action, &e.Target, &e.Detail, &e.Result, &e.Reason,
-		&e.UA, &e.Owner, &e.RequestID, &extra)
+		&e.UA, &e.Owner, &e.RequestID, &extra, &uid)
 	if extra != "" {
 		e.Extra = json.RawMessage(extra)
 	}
+	e.UserID = uid.Int64
 	return e, err
 }
 

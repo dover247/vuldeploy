@@ -3,6 +3,7 @@ package web
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -53,11 +54,15 @@ type Quota struct {
 }
 
 // QuotaOf returns a user's limits; admins have none.
-func (s *Server) QuotaOf(u *store.User) Quota {
+func (s *Server) QuotaOf(u *store.User) Quota { return QuotaFor(s.S, u) }
+
+// QuotaFor returns a user's limits under the settings st; admins have none.
+// The web and the command line ('--user') share it.
+func QuotaFor(st *config.Settings, u *store.User) Quota {
 	if u.IsAdmin() {
-		return Quota{Memory: s.S.Memory, Risky: true}
+		return Quota{Memory: st.Memory, Risky: true}
 	}
-	q := Quota{MaxLabs: s.S.UserMaxLabs, Memory: s.S.UserMemory, TTL: s.S.LabTTL, Risky: s.S.UserRiskyEnvs}
+	q := Quota{MaxLabs: st.UserMaxLabs, Memory: st.UserMemory, TTL: st.LabTTL, Risky: st.UserRiskyEnvs}
 	if u.MaxLabs != nil {
 		q.MaxLabs = *u.MaxLabs
 	}
@@ -68,6 +73,94 @@ func (s *Server) QuotaOf(u *store.User) Quota {
 		q.TTLText = config.ShortDuration(q.TTL)
 	}
 	return q
+}
+
+// DeployRequest is what a deployment asks for beyond the defaults.
+type DeployRequest struct {
+	Egress *bool  // nil: the egress setting (users: never)
+	Memory string // memory per container; "": the quota's
+}
+
+// DeployOptions returns the options for u deploying to their range: an
+// admin's request is taken as it is, a user's is held to their quota (memory,
+// processes and CPUs forced on every container, no egress). The web and the
+// command line ('--user') share it.
+func DeployOptions(st *config.Settings, u *store.User, req DeployRequest) (lab.Options, error) {
+	quota := QuotaFor(st, u)
+	o := lab.Options{Egress: st.Egress, Memory: quota.Memory}
+	if req.Egress != nil {
+		if !u.IsAdmin() && *req.Egress {
+			return o, lab.Errorf("only admins can give labs internet access")
+		}
+		o.Egress = *req.Egress
+	}
+	if req.Memory != "" {
+		if err := checkMemory(req.Memory); err != nil {
+			return o, err
+		}
+		if !u.IsAdmin() && quota.Memory != "" && config.MemoryBytes(req.Memory) > config.MemoryBytes(quota.Memory) {
+			return o, lab.Errorf("memory is limited to %s per container", quota.Memory)
+		}
+		o.Memory = req.Memory
+	}
+	if !u.IsAdmin() {
+		memory := o.Memory
+		UserLimits(st, u, &o)
+		o.Memory = memory
+	}
+	return o, nil
+}
+
+// UserLimits forces a user's limits on the options of a lab on their
+// range: no egress, their memory quota, and the process and CPU caps.
+// Admins have none.
+func UserLimits(st *config.Settings, u *store.User, o *lab.Options) {
+	if u == nil || u.IsAdmin() {
+		return
+	}
+	o.Egress, o.Memory, o.ForceMemory = false, QuotaFor(st, u).Memory, true
+	o.PidsLimit, o.CPUs = st.UserPids, st.UserCPUs
+}
+
+// RangeOwner returns the account whose limits apply to labs on network: the
+// user a user range ("vdu-NAME") belongs to, or nil for the admin range. A
+// range whose account is gone, or is an admin's now, gets the default user
+// limits.
+func RangeOwner(db *store.Store, network string) *store.User {
+	name, ok := strings.CutPrefix(network, lab.UserRange("").Network)
+	if !ok || name == "" {
+		return nil
+	}
+	if u, err := db.UserByName(name); err == nil && !u.IsAdmin() {
+		return u
+	}
+	return &store.User{Username: name, Role: store.RoleUser}
+}
+
+// RearmLab gives a started or reset lab that expires a fresh lifetime from
+// now: the lab_ttl of owner (from RangeOwner; nil for the admin range, which
+// gets the configured lab_ttl). With no lifetime to give, the lab no longer
+// expires. The lifetime never grows with each restart.
+func RearmLab(db *store.Store, st *config.Settings, project string, owner *store.User) error {
+	m, err := db.Lab(project)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if m.Expires == nil {
+		return nil
+	}
+	ttl := st.LabTTL
+	if owner != nil {
+		ttl = QuotaFor(st, owner).TTL
+	}
+	if ttl <= 0 {
+		return db.SetExpiry(project, nil)
+	}
+	t := time.Now().Add(ttl).Unix()
+	return db.SetExpiry(project, &t)
 }
 
 // HostMemory returns total and available memory in bytes from

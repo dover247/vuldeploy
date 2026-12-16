@@ -12,9 +12,11 @@ Startup notices and warnings that are not events go to standard error as
 plain text.
 
 Actions taken with the command line (`docker exec vuldeploy vuldeploy ...`)
-are written to the audit log only, with the actor `cli:<unix user>`. They do
-not appear on standard output. Monitor `docker exec` on the host, or export
-the audit log, to cover them.
+are written to the audit log with the same event names, results and fields
+as the web's, and the actor `cli:<unix user>`. Their JSON line goes to the
+command's standard error (when that is not a terminal, or with `-v`), not to
+the container's output: export the audit log, or monitor `docker exec` on
+the host, to ship them.
 
 ## Event format
 
@@ -88,13 +90,15 @@ suggest probing.
 
 ### Users (admin actions)
 
+These come from the web and from `vuldeploy user ...` alike.
+
 | Event | When | Reasons |
 |---|---|---|
 | `user.create` | An admin created an account. | `invalid` |
 | `user.update` | A user change failed. | `invalid` |
 | `user.role_change` | A role changed (`detail.from`, `detail.to`), or a change was refused. | `last_admin` |
 | `user.quota_change` | A user's lab limit or memory changed (`detail.field`, `from`, `to`). | `invalid` |
-| `user.disable`, `user.enable` | An account was disabled (its jobs cancelled) or enabled. | |
+| `user.disable`, `user.enable` | An account was disabled (`detail.sessions_revoked`; on the web also `jobs_cancelled`) or enabled, or disabling was refused. | `last_admin` |
 | `user.password_reset` | An admin set a user's password. | `invalid` |
 | `user.contain` | An admin contained an account. | `last_admin`, `labs_not_stopped` |
 | `user.delete` | An account was deleted. | `last_admin` |
@@ -244,19 +248,25 @@ are only in the audit log.
 
 The audit log keeps every event for `audit_retention` (default `365d`).
 Read it on **Admin > Audit log**, with filters by user, event, address,
-result and time, or with:
+target, result and time, or with the same filters on the command line:
 
 ```bash
 docker exec vuldeploy vuldeploy audit -n 100
 docker exec vuldeploy vuldeploy audit --action auth.lockout --json
+docker exec vuldeploy vuldeploy audit --result denied --since 7d --jsonl > denied.jsonl
 ```
 
 **Export** on the Audit log page, or `GET /api/admin/audit/export`,
 downloads the matching events as JSON lines, oldest first. Each line has
 `id`, `time` (Unix seconds), `user`, `ip`, `action` (the event name),
 `target`, `detail` (a short text summary), `result`, `reason`, `ua`,
-`owner`, `request_id` and `extra` (the remaining fields as an object).
+`owner`, `request_id`, `extra` (the remaining fields as an object) and
+`user_id` (the actor's account ID, when known).
 Exports are themselves recorded as `audit.export`.
 
 Users see their own events, with details of mystery labs hidden, under
-**Progress > History**.
+**Progress > History**. History is matched by account ID, so a new account
+with a deleted account's name does not see the old account's events. Events
+logged before the upgrade that added `user_id` are attributed only when
+certain (the account existed under that name when they were written);
+the rest stay on the Audit log page only.

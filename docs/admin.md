@@ -66,7 +66,9 @@ Deleting a user removes their account, sessions, progress and notes at
 once, then removes their labs and range network in a background job. For an
 admin, the labs they deployed on the shared admin range are kept.
 
-The audit log keeps the user's events.
+The audit log keeps the user's events. The name can be given to a new
+account once the old range has no labs left (creating it is refused until
+then); the new account does not see the old account's history.
 
 ## Contain a suspect account
 
@@ -120,6 +122,11 @@ How limits apply:
   after it.
 - A changed `lab_ttl` applies to labs deployed, started, reset or extended
   after the restart.
+- Starting or resetting an expiring lab gives it its owner's `lab_ttl` from
+  then, whoever starts it; an admin starting a user's lab does not lengthen
+  it. Resetting a user's lab applies the user's limits.
+- Labs an admin deploys for a user with `vuldeploy --user NAME up` get the
+  same limits and expiry as the user's own deploys.
 
 ## All labs
 
@@ -149,8 +156,9 @@ can deploy them; they can take over the host.
 ## Audit log
 
 **Admin > Audit log** lists every security event: logins, denials, user
-changes, lab actions, jobs and system events. Filter by user, event name
-(such as `lab.deploy` or `auth.login`), IP, result (`success`, `failure`,
+changes, lab actions, jobs and system events, from the web and the command
+line (actor `cli:NAME`). Filter by user, event name (such as `lab.deploy` or
+`auth.login`), IP, target (text it contains), result (`success`, `failure`,
 `denied`) and time range, then click **Filter**. **Older events** loads the
 next page.
 
